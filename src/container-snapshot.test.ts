@@ -17,6 +17,7 @@ import * as path from 'node:path'
 import {
   BOOT_MARKER,
   DISK_CHANGED_COMMAND,
+  USED_MARKER,
   needsNewSnapshot,
   SNAPSHOT_MAX_BYTES,
   SNAPSHOT_TTL_MS,
@@ -27,6 +28,7 @@ import {
   snapshotsEnabled,
   storeIdentity,
 } from '../shared/container-snapshot'
+import { touchUsed } from './cache-evict'
 
 const DAY = 24 * 60 * 60 * 1000
 const IMAGE = 'registry.cloudflare.com/acct/walgit@sha256:' + 'a'.repeat(64)
@@ -158,6 +160,12 @@ describe('DISK_CHANGED_COMMAND', () => {
     }
     const marker = path.join(root, 'booted')
     fs.writeFileSync(marker, repos)
+    // `-newer` is strictly newer, and the kernel stamps mtimes from a coarse
+    // clock (a tick of ~1–10ms): a change written in the same tick as the
+    // marker would read as unchanged. Back-date the marker between the cache
+    // and the change, as a real boot is, so the test cannot race the tick.
+    const booted = new Date(Date.now() - 30_000)
+    fs.utimesSync(marker, booted, booted)
     const script = DISK_CHANGED_COMMAND[2]!.replaceAll(BOOT_MARKER, marker)
     const run = () => spawnSync('sh', ['-c', script], { encoding: 'utf8' })
 
@@ -165,6 +173,37 @@ describe('DISK_CHANGED_COMMAND', () => {
     expect(run().stdout.trim()).toBe('')
 
     fs.writeFileSync(path.join(repos, 'a.git', 'packed-refs'), '# pack-refs with: sorted \n')
+    expect(run().stdout.trim()).not.toBe('')
+    fs.rmSync(root, { recursive: true, force: true })
+  })
+
+  test('a repository merely being asked for is not a change', () => {
+    // The disk cache marks every repository a request touches (`touchUsed`),
+    // reads included. That marker moving must not cost a snapshot.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'walgit-marker-'))
+    const repos = path.join(root, 'repos')
+    const repo = path.join(repos, 'a.git')
+    fs.mkdirSync(repo, { recursive: true })
+    fs.writeFileSync(path.join(repo, 'HEAD'), 'ref: refs/heads/main\n')
+    fs.writeFileSync(path.join(repo, USED_MARKER), '')
+    const old = new Date(Date.now() - 60_000)
+    for (const p of [repos, repo, path.join(repo, 'HEAD'), path.join(repo, USED_MARKER)]) {
+      fs.utimesSync(p, old, old)
+    }
+    const marker = path.join(root, 'booted')
+    fs.writeFileSync(marker, repos)
+    const booted = new Date(Date.now() - 30_000)
+    fs.utimesSync(marker, booted, booted)
+    const script = DISK_CHANGED_COMMAND[2]!.replaceAll(BOOT_MARKER, marker)
+    const run = () => spawnSync('sh', ['-c', script], { encoding: 'utf8' })
+
+    touchUsed(repo)
+    expect(fs.statSync(path.join(repo, USED_MARKER)).mtimeMs).toBeGreaterThan(booted.getTime())
+    expect(run().status).toBe(0)
+    expect(run().stdout.trim()).toBe('')
+
+    // A real change beside it still reads as one.
+    fs.writeFileSync(path.join(repo, 'packed-refs'), '# pack-refs with: sorted \n')
     expect(run().stdout.trim()).not.toBe('')
     fs.rmSync(root, { recursive: true, force: true })
   })

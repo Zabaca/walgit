@@ -4,6 +4,7 @@
  */
 
 import { describe, expect, test } from 'bun:test'
+import { createHmac, timingSafeEqual } from 'node:crypto'
 
 import { publish, publishConfigFromEnv } from './announce'
 import { ZERO_OID } from '../shared/protocol'
@@ -13,6 +14,7 @@ import {
   TIMESTAMP_HEADER,
   type WebhookEvent,
   deliverWebhook,
+  deliverWebhooks,
   signWebhook,
   verifyWebhook,
   webhookConfigFromEnv,
@@ -236,5 +238,152 @@ describe('publish', () => {
       CONFIG.url,
       'https://walgit.example.com/_walgit/announce',
     ])
+  })
+})
+
+describe('what a receiver can rely on', () => {
+  test('every event of one push carries the same push id, and each its own event id', () => {
+    const events = webhookEventsFromChanges(
+      'my-thing',
+      [
+        { ref: 'refs/heads/main', oldOid: OLD, newOid: NEW },
+        { ref: 'refs/heads/dev', oldOid: ZERO_OID, newOid: NEW },
+      ],
+      {},
+      NOW,
+    )
+    expect(new Set(events.map((e) => e.push)).size).toBe(1)
+    expect(new Set(events.map((e) => e.id)).size).toBe(2)
+    // A later push is a different push.
+    const later = webhookEventsFromChanges(
+      'my-thing',
+      [{ ref: 'refs/heads/main', oldOid: NEW, newOid: OLD }],
+      {},
+      NOW + 1,
+    )
+    expect(later[0]!.push).not.toBe(events[0]!.push)
+  })
+
+  test("the README's node:crypto verifier accepts what walgit signs, and refuses a forgery", async () => {
+    // The verifier a receiver is told to paste, run for real: a docs snippet
+    // nothing executes is one nothing keeps true.
+    function verify(secret: string, raw: string, headers: Headers, nowMs: number): boolean {
+      const timestamp = headers.get('x-walgit-timestamp') ?? ''
+      const signature = Buffer.from(headers.get('x-walgit-signature') ?? '')
+      if (!/^\d+$/.test(timestamp) || Math.abs(nowMs / 1000 - Number(timestamp)) > 300) return false
+      const expected = Buffer.from(
+        `sha256=${createHmac('sha256', secret).update(`${timestamp}.${raw}`).digest('hex')}`,
+      )
+      return signature.length === expected.length && timingSafeEqual(signature, expected)
+    }
+    const { seen, fetchImpl } = receiver([200])
+    await deliverWebhook(CONFIG, event(), { ...noSleep, fetchImpl })
+    const sent = seen[0]!
+    const headers = new Headers(sent.headers)
+    expect(verify(CONFIG.secret, sent.body, headers, NOW)).toBe(true)
+    expect(verify('wrong-secret', sent.body, headers, NOW)).toBe(false)
+    expect(verify(CONFIG.secret, `${sent.body} `, headers, NOW)).toBe(false)
+    // A replay of a captured request, an hour later, is refused.
+    expect(verify(CONFIG.secret, sent.body, headers, NOW + 3_600_000)).toBe(false)
+    // …and it is the same answer the WebCrypto verifier gives.
+    expect(
+      await verifyWebhook({
+        secret: CONFIG.secret,
+        body: sent.body,
+        signature: headers.get('x-walgit-signature'),
+        timestamp: headers.get('x-walgit-timestamp'),
+        now: NOW,
+      }),
+    ).toBe(true)
+  })
+})
+
+describe("a push's delivery budget", () => {
+  test('past it, the events not yet attempted are dropped with a line each, and delivery stops', async () => {
+    let clock = NOW
+    const logged: string[] = []
+    const { seen, fetchImpl } = receiver([500, 500, 500, 500, 500, 500, 500, 500, 500, 500])
+    const events = webhookEventsFromChanges(
+      'my-thing',
+      Array.from({ length: 6 }, (_, n) => ({
+        ref: `refs/heads/b${n}`,
+        oldOid: OLD,
+        newOid: NEW,
+      })),
+      {},
+      NOW,
+    )
+    await deliverWebhooks(
+      CONFIG,
+      events,
+      {
+        fetchImpl,
+        // Each backoff spends a little over a minute of a five-minute budget.
+        sleep: async () => {
+          clock += 61_000
+        },
+        now: () => clock,
+        log: (line) => logged.push(line),
+        totalBudgetMs: 5 * 60_000,
+      },
+      1,
+    )
+    // Not all six events got their five attempts: the budget ended it.
+    expect(seen.length).toBeLessThan(6 * 5)
+    expect(logged.some((line) => line.includes('delivery budget'))).toBe(true)
+    // Every event is accounted for by a line: given up on, or dropped.
+    for (const e of events) {
+      expect(logged.some((line) => line.includes(e.id))).toBe(true)
+    }
+  })
+
+  test('the budget is a setting, read with the rest of the webhook configuration', async () => {
+    const base = { WALGIT_WEBHOOK_URL: 'https://x', WALGIT_WEBHOOK_SECRET: 's' }
+    expect(webhookConfigFromEnv({ ...base, WALGIT_WEBHOOK_BUDGET_SECONDS: '30' })).toEqual({
+      url: 'https://x',
+      secret: 's',
+      budgetMs: 30_000,
+    })
+    // Unset, zero and junk all leave the default in force.
+    for (const raw of ['', '0', '-1', 'soon']) {
+      expect(webhookConfigFromEnv({ ...base, WALGIT_WEBHOOK_BUDGET_SECONDS: raw })).toEqual({
+        url: 'https://x',
+        secret: 's',
+      })
+    }
+
+    // A configured budget of two seconds admits the first retry (about one
+    // second later) and not the second (about two seconds after that): no
+    // attempt starts past the budget.
+    let clock = NOW
+    const logged: string[] = []
+    const { seen, fetchImpl } = receiver([500, 500, 500, 500, 500])
+    await deliverWebhooks({ ...CONFIG, budgetMs: 2_000 }, [event()], {
+      fetchImpl,
+      sleep: async (ms) => {
+        clock += ms
+      },
+      now: () => clock,
+      log: (line) => logged.push(line),
+    })
+    expect(seen.length).toBe(2)
+    expect(clock - NOW).toBeLessThanOrEqual(2_000)
+    expect(logged.some((line) => line.includes('delivery budget'))).toBe(true)
+  })
+
+  test('an ordinary push is untouched by it', async () => {
+    const { seen, fetchImpl } = receiver([200, 200, 200])
+    const events = webhookEventsFromChanges(
+      'my-thing',
+      [
+        { ref: 'refs/heads/a', oldOid: OLD, newOid: NEW },
+        { ref: 'refs/heads/b', oldOid: OLD, newOid: NEW },
+        { ref: 'refs/heads/c', oldOid: OLD, newOid: NEW },
+      ],
+      {},
+      NOW,
+    )
+    await deliverWebhooks(CONFIG, events, { ...noSleep, fetchImpl })
+    expect(seen.length).toBe(3)
   })
 })

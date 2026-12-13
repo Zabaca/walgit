@@ -4,7 +4,7 @@
  * Index moves under the publish's compare-and-swap, and a clone afterwards
  * reads the result back like any other commit.
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { afterEach, afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
@@ -14,10 +14,18 @@ import { renderLlms } from '../shared/llms'
 import { MERGE_PATH } from '../shared/protocol'
 import { base64UrlEncode, mintScopedToken } from '../shared/scoped-token'
 import { loadIndex } from '../shared/wal-index'
+import { compareRevs } from './browse'
 import { ensureBareRepo } from './cache'
 import { runGitHttpBackend } from './git-backend'
 import { createHttpHandler } from './http'
-import { createMergeOps, parseMergeRequest } from './merge'
+import {
+  createMergeOps,
+  MERGED_FROM,
+  parseMergeRequest,
+  REQUESTED_BY,
+  verdictFromPushOutput,
+  withTrailers,
+} from './merge'
 import { FileStore } from './store'
 import { syncRepo } from './sync'
 import { commitIndex } from './wal-index'
@@ -85,9 +93,16 @@ function handlerFor(env: CapabilityEnv) {
       ensureRepo: ensureBareRepo,
       syncRepo: (repo) => syncRepo(store, repo),
       signerLists: true,
+      // Read at merge time, so one test can turn it on (`WALGIT_MERGE_REQUESTED_BY`).
+      get recordRequester() {
+        return recordRequester
+      },
     }),
   })
 }
+
+/** Whether squash merges name who asked; off, as a deployment's is, unless a test asks. */
+let recordRequester = false
 
 beforeAll(() => {
   reposDir = fs.mkdtempSync(path.join(os.tmpdir(), 'walgit-repos-'))
@@ -320,6 +335,7 @@ describe('the compare-and-swap', () => {
     const result = await ops.merge(
       { repoId: 'in-flight', dir: path.join(reposDir, 'in-flight.git') },
       { source: 'feature', target: 'main', method: 'fast-forward', expected: main },
+      { requestedBy: 'test' },
     )
     expect(moved).toBe(true)
     expect(result).toMatchObject({ kind: 'stale', expected: main, actual: interloper })
@@ -350,6 +366,7 @@ describe('the compare-and-swap', () => {
     const result = await ops.merge(
       { repoId: 'publish-cas', dir: path.join(reposDir, 'publish-cas.git') },
       { source: 'feature', target: 'main', method: 'fast-forward', expected: main },
+      { requestedBy: 'test' },
     )
     expect(result).toMatchObject({ kind: 'stale', expected: main, actual: elsewhere })
     expect((await loadIndex(store, 'publish-cas')).index.refs['refs/heads/main']).toBe(elsewhere)
@@ -664,4 +681,348 @@ describe('the manual', () => {
 test('every merge leaves no scratch repository behind', () => {
   const left = fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith('walgit-merge-'))
   expect(left).toEqual([])
+})
+
+describe('a replay of a merge that already landed', () => {
+  const squash = (name: string, expected: string, over: Record<string, unknown> = {}) =>
+    merge(name, {
+      source: 'feature',
+      target: 'main',
+      method: 'squash',
+      expected,
+      message: 'Land the feature',
+      author: AUTHOR,
+      ...over,
+    })
+
+  test('a squash whose reply was lost is answered as the merge it was, and moves nothing', async () => {
+    const { main } = await makeRepo('replay-squash', { diverge: 'clean' })
+    const first = await squash('replay-squash', main)
+    expect(first.status).toBe(200)
+    const landed = (await first.json()) as Merged & { already?: boolean }
+    expect(landed.already).toBeUndefined()
+    const before = await loadIndex(store, 'replay-squash')
+
+    // The caller never saw that answer; it asks again with the `expected` it had.
+    const again = await squash('replay-squash', main)
+    expect(again.status).toBe(200)
+    const replay = (await again.json()) as Merged & { already?: boolean }
+    expect(replay.already).toBe(true)
+    expect(replay.commit).toBe(landed.commit)
+    expect(replay.target).toEqual({ ref: 'refs/heads/main', previous: main, oid: landed.commit })
+    expect(replay.files.map((file) => file.path).toSorted()).toEqual(['feature.txt', 'shared.txt'])
+    expect((await loadIndex(store, 'replay-squash')).etag).toBe(before.etag)
+  }, 30_000)
+
+  test('a fast-forward replay is recognised too', async () => {
+    const { main, feature } = await makeRepo('replay-ff')
+    const body = { source: 'feature', target: 'main', method: 'fast-forward', expected: main }
+    expect((await merge('replay-ff', body)).status).toBe(200)
+    const again = await merge('replay-ff', body)
+    expect(again.status).toBe(200)
+    const replay = (await again.json()) as Merged & { already?: boolean }
+    expect(replay.already).toBe(true)
+    expect(replay.commit).toBe(feature)
+  }, 30_000)
+
+  test('it is still stale once somebody else has moved the target on', async () => {
+    const { main } = await makeRepo('replay-moved', { diverge: 'clean' })
+    expect((await squash('replay-moved', main)).status).toBe(200)
+
+    // Another writer lands a commit on main after the merge.
+    const other = path.join(scratch, 'replay-moved-other')
+    await run(scratch, 'clone', '-q', remote('replay-moved'), other)
+    fs.writeFileSync(path.join(other, 'later.txt'), 'later\n')
+    await run(other, 'add', '.')
+    await run(other, 'commit', '-qm', 'later')
+    await run(other, 'push', '-q', 'origin', 'main')
+
+    const again = await squash('replay-moved', main)
+    expect(again.status).toBe(409)
+    expect(((await again.json()) as { error: string }).error).toBe('stale')
+  }, 30_000)
+
+  test('a different merge onto the same expected id is not mistaken for the replay', async () => {
+    const { main } = await makeRepo('replay-other', { diverge: 'clean' })
+    expect((await squash('replay-other', main)).status).toBe(200)
+    // Another branch aimed at the same `expected`: stale, not "already".
+    const work = path.join(scratch, 'replay-other-b')
+    await run(scratch, 'clone', '-q', remote('replay-other'), work)
+    await run(work, 'checkout', '-qb', 'other', main)
+    fs.writeFileSync(path.join(work, 'other.txt'), 'other\n')
+    await run(work, 'add', '.')
+    await run(work, 'commit', '-qm', 'other work')
+    await run(work, 'push', '-q', 'origin', 'other')
+    const res = await squash('replay-other', main, { source: 'other' })
+    expect(res.status).toBe(409)
+    expect(((await res.json()) as { error: string }).error).toBe('stale')
+  }, 30_000)
+})
+
+describe('a squash records what was merged, and who asked only where the deployment says so', () => {
+  afterEach(() => {
+    recordRequester = false
+  })
+
+  test('by default the commit names the source commit and nobody', async () => {
+    const { main, feature } = await makeRepo('trailers-default', { diverge: 'clean' })
+    const token = await mintScopedToken(pair.privateKey, {
+      repo: 'trailers-default',
+      mode: 'write',
+      iat: now - 10,
+      exp: now + 600,
+      sub: 'ada@example.com',
+    })
+    const res = await merge(
+      'trailers-default',
+      {
+        source: 'feature',
+        target: 'main',
+        method: 'squash',
+        expected: main,
+        message: 'Land it',
+        author: AUTHOR,
+      },
+      token,
+    )
+    expect(res.status).toBe(200)
+    const { commit } = (await res.json()) as Merged
+    const clone = path.join(scratch, 'trailers-default-clone')
+    await run(scratch, 'clone', '-q', remote('trailers-default'), clone)
+    const message = await run(clone, 'log', '-1', '--format=%B', commit)
+    expect(message).toContain(`${MERGED_FROM}: ${feature}`)
+    // The token's `sub` is not written into history unless asked for.
+    expect(message).not.toContain(REQUESTED_BY)
+    expect(message).not.toContain('ada@example.com')
+  }, 30_000)
+
+  test('Merged-from is the source commit and Requested-by is the verified credential', async () => {
+    recordRequester = true
+    const { main, feature } = await makeRepo('trailers', { diverge: 'clean' })
+    const res = await merge('trailers', {
+      source: 'feature',
+      target: 'main',
+      method: 'squash',
+      expected: main,
+      message: 'Land the feature\n\nWith a body.',
+      author: AUTHOR,
+    })
+    expect(res.status).toBe(200)
+    const { commit } = (await res.json()) as Merged
+    const clone = path.join(scratch, 'trailers-clone')
+    await run(scratch, 'clone', '-q', remote('trailers'), clone)
+    const message = await run(clone, 'log', '-1', '--format=%B', commit)
+    expect(message.startsWith('Land the feature\n\nWith a body.')).toBe(true)
+    expect(message).toContain(`${MERGED_FROM}: ${feature}`)
+    expect(message).toContain(`${REQUESTED_BY}: admin credential`)
+    // git reads them as trailers.
+    const trailers = await run(
+      clone,
+      'log',
+      '-1',
+      '--format=%(trailers:key=Merged-from,valueonly)',
+      commit,
+    )
+    expect(trailers).toBe(feature)
+  }, 30_000)
+
+  test('a scoped token with a sub names the tenant, not the request body', async () => {
+    recordRequester = true
+    const { main } = await makeRepo('trailers-sub', { diverge: 'clean' })
+    const token = await mintScopedToken(pair.privateKey, {
+      repo: 'trailers-sub',
+      mode: 'write',
+      iat: now - 10,
+      exp: now + 600,
+      sub: 'tenant-42',
+    })
+    const res = await merge(
+      'trailers-sub',
+      {
+        source: 'feature',
+        target: 'main',
+        method: 'squash',
+        expected: main,
+        message: 'Land it',
+        author: { name: 'Someone Else', email: 'else@example.com' },
+      },
+      token,
+    )
+    expect(res.status).toBe(200)
+    const { commit } = (await res.json()) as Merged
+    const clone = path.join(scratch, 'trailers-sub-clone')
+    await run(scratch, 'clone', '-q', remote('trailers-sub'), clone)
+    const message = await run(clone, 'log', '-1', '--format=%B', commit)
+    expect(message).toContain(`${REQUESTED_BY}: tenant-42`)
+  }, 30_000)
+})
+
+describe("the host trailers and the caller's", () => {
+  const host = ['Merged-from: abc', 'Requested-by: someone']
+
+  test("a message with no trailers gets the host's as a paragraph of their own", () => {
+    expect(withTrailers('Land it', host)).toBe(
+      'Land it\n\nMerged-from: abc\nRequested-by: someone\n',
+    )
+    expect(withTrailers('Land it\n\nWith a body.\n\n', host)).toBe(
+      'Land it\n\nWith a body.\n\nMerged-from: abc\nRequested-by: someone\n',
+    )
+  })
+
+  test("a message ending in trailers keeps them as trailers: the host's join the block", () => {
+    expect(withTrailers('Land it\n\nCo-authored-by: Ada <ada@example.com>\n', host)).toBe(
+      'Land it\n\nCo-authored-by: Ada <ada@example.com>\nMerged-from: abc\nRequested-by: someone\n',
+    )
+  })
+
+  test('a subject shaped like a trailer is still a subject', () => {
+    expect(withTrailers('fix: a thing', host)).toBe(
+      'fix: a thing\n\nMerged-from: abc\nRequested-by: someone\n',
+    )
+  })
+})
+
+describe('what a failed merge push meant', () => {
+  test('a rule saying no is a refusal, in its own words', () => {
+    const said = verdictFromPushOutput(
+      'refs/heads/main',
+      'remote: walgit: this repository takes signed pushes only\n',
+      false,
+    )
+    expect(said).toEqual({
+      kind: 'refused',
+      message: 'walgit: this repository takes signed pushes only',
+    })
+  })
+
+  test('a hook that FAILED is an outage to retry, never a 422', () => {
+    const verdict = verdictFromPushOutput(
+      'refs/heads/main',
+      'remote: walgit: internal error: connect ETIMEDOUT 203.0.113.9:443\n',
+      false,
+    )
+    expect(verdict.kind).toBe('unavailable')
+    // …and nothing of the fault's detail reaches the caller.
+    expect(JSON.stringify(verdict)).not.toContain('203.0.113.9')
+  })
+
+  test('a lost race is contended', () => {
+    for (const output of [
+      'remote: walgit: refs/heads/main moved under this push (index has abc, push expected def)',
+      'error: failed to lock',
+      ' ! [rejected] main -> main (stale info)',
+    ]) {
+      expect(verdictFromPushOutput('refs/heads/main', output, false).kind).toBe('contended')
+    }
+  })
+
+  test('a push that never finished is unavailable, and says it may still land', () => {
+    const verdict = verdictFromPushOutput(
+      'refs/heads/main',
+      'walgit: the push did not finish',
+      true,
+    )
+    expect(verdict.kind).toBe('unavailable')
+    expect((verdict as { message: string }).message).toContain('may still land')
+  })
+
+  test('the per-push size cap git enforces is a refusal', () => {
+    const verdict = verdictFromPushOutput(
+      'refs/heads/main',
+      'fatal: pack exceeds maximum allowed size',
+      false,
+    )
+    expect(verdict.kind).toBe('refused')
+  })
+})
+
+describe("an author git would refuse is the caller's mistake, found up front", () => {
+  const squash = (name: string) =>
+    parseMergeRequest(
+      JSON.stringify({
+        source: 'a',
+        target: 'main',
+        method: 'squash',
+        expected: 'a'.repeat(40),
+        message: 'm',
+        author: { name, email: 'ada@example.com' },
+      }),
+    )
+
+  test('a name that is only punctuation or whitespace is refused', () => {
+    for (const name of ['.', ',', '...', ' . ', '; ;', '"', "'"]) {
+      expect(squash(name).ok).toBe(false)
+    }
+  })
+
+  test('an ordinary name with punctuation in it is fine', () => {
+    for (const name of ['Ada Example', 'A. Lovelace', "O'Brien", 'ada.l']) {
+      expect(squash(name).ok).toBe(true)
+    }
+  })
+})
+
+describe('the Cache is only a cache', () => {
+  /** A handler with the web view on and the real readers, over the same store. `reposDir` is assigned in `beforeAll`, so it is built per request. */
+  const askWeb = (query: string) => {
+    const handler = createHttpHandler({
+      reposDir,
+      tokens: [ADMIN],
+      public: false,
+      ensureRepo: ensureBareRepo,
+      syncRepo: (repo) => syncRepo(store, repo),
+      runBackend: runGitHttpBackend,
+      capabilities: capabilitiesFrom({ WALGIT_WEB: '1' }),
+      browse: {
+        readIndex: async (repoId) => {
+          const { index, etag } = await loadIndex(store, repoId)
+          return etag === null ? null : { refs: index.refs, lastPush: null }
+        },
+        listTree: async () => [],
+        statBlob: async () => null,
+        readBlob: async () => null,
+        listCommits: async () => [],
+        compare: (repo, base, head, limits) => compareRevs(repo.dir, base, head, limits),
+      },
+    })
+    return handler(
+      new Request(`http://walgit.test/_walgit/browse?${query}`, {
+        headers: { authorization: `Bearer ${ADMIN}` },
+      }),
+    )
+  }
+
+  test('a compare and a merge on a wiped Cache rebuild it from the log, and the merge survives another wipe', async () => {
+    const { main, feature } = await makeRepo('cold', { diverge: 'clean' })
+    const dir = path.join(reposDir, 'cold.git')
+
+    // The container slept and its disk was wiped.
+    fs.rmSync(dir, { recursive: true, force: true })
+    expect(fs.existsSync(dir)).toBe(false)
+    const compared = await askWeb(`repo=cold&op=compare&base=main&head=${feature}`)
+    expect(compared.status).toBe(200)
+    const answer = (await compared.json()) as { files: { path: string }[] }
+    expect(answer.files.map((f) => f.path).toSorted()).toEqual(['feature.txt', 'shared.txt'])
+
+    fs.rmSync(dir, { recursive: true, force: true })
+    const merged = await merge('cold', {
+      source: 'feature',
+      target: 'main',
+      method: 'squash',
+      expected: main,
+      message: 'Land it',
+      author: AUTHOR,
+    })
+    expect(merged.status).toBe(200)
+    const { commit } = (await merged.json()) as Merged
+
+    // Wiped again: the squash commit must come back from the log, not from the
+    // disk it was built on, which is what "durable before acknowledged" means.
+    fs.rmSync(dir, { recursive: true, force: true })
+    const clone = path.join(scratch, 'cold-clone')
+    await run(scratch, 'clone', '-q', remote('cold'), clone)
+    expect(await run(clone, 'rev-parse', 'HEAD')).toBe(commit)
+    expect(await run(clone, 'log', '-1', '--format=%B')).toContain(`${MERGED_FROM}: ${feature}`)
+    expect(await run(clone, 'fsck', '--no-dangling')).toBe('')
+  }, 60_000)
 })

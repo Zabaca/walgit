@@ -28,8 +28,18 @@
 import * as fs from 'node:fs'
 
 import type { ObjectStore } from '../shared/store'
-import { indexKey, repoPrefix } from '../shared/keys'
-import { loadIndex, type WalIndex } from '../shared/wal-index'
+import { indexKey, repoPrefix, REVOCATION_PREFIX } from '../shared/keys'
+import {
+  SCOPED_TOKEN_LIFETIME_CEILING_SECONDS,
+  SCOPED_TOKEN_SKEW_SECONDS,
+} from '../shared/scoped-token'
+import {
+  laterInstant,
+  loadIndex,
+  readRevocationFloor,
+  type WalIndex,
+  writeRevocationFloor,
+} from '../shared/wal-index'
 import { commitIndex, updateIndex } from './wal-index'
 
 /**
@@ -103,6 +113,8 @@ export interface DeleteOptions {
    * operator's `walgit delete`.
    */
   stillDue?: (current: WalIndex) => boolean
+  /** `false` when the caller prunes revocation floors itself (the sweep, once a run). */
+  pruneFloors?: boolean
 }
 
 /**
@@ -151,7 +163,21 @@ export async function deleteRepo(
   }
 
   const existing = index.deletion
-  if (!existing) {
+  // An operator's delete wins over a mark the expiry sweep left. That mark is
+  // a reading of idleness, which any push lifts (`liftExpiry` in `push.ts`)
+  // and which leaves tokens good so the push can be made. Answering the
+  // operator "already scheduled" on the strength of it would leave a delete
+  // that the next push with an old token silently undoes. So the mark is
+  // replaced with the operator's own (no `by`, its own grace period) and the
+  // tokens end now, exactly as if the sweep had never marked it. A collection
+  // already claimed, or already due, is left to finish.
+  const operatorTakesOver = (mark: WalIndex['deletion']): boolean =>
+    mark !== undefined &&
+    mark.by === 'expiry' &&
+    opts.by !== 'expiry' &&
+    !mark.collecting_at &&
+    Date.parse(mark.collect_after) > now.getTime()
+  if (!existing || operatorTakesOver(existing)) {
     const collectAfter = new Date(now.getTime() + graceMs).toISOString()
     if (opts.stillDue && !opts.stillDue(index)) {
       return superseded(repoId, keys, dryRun, 'pushed to since it was judged idle')
@@ -169,11 +195,26 @@ export async function deleteRepo(
         lifted = false
         return {
           ...current,
-          deletion: current.deletion ?? {
-            requested_at: now.toISOString(),
-            collect_after: collectAfter,
-            ...(opts.by ? { by: opts.by } : {}),
-          },
+          // An operator deleting a repository ends its scoped tokens, whenever
+          // they were issued, and the floor outlives the repository
+          // (`revocationFloorKey`) so a name created again does not give them
+          // back. Not for an expiry mark: a push lifts that one, and the
+          // tokens that could make the push must still be good.
+          ...(opts.by === 'expiry'
+            ? {}
+            : {
+                tokens_valid_since: laterInstant(current.tokens_valid_since, now.toISOString()),
+              }),
+          // Kept when there already is one, so the FIRST request's deadline
+          // stands; except the sweep's mark under an operator's delete.
+          deletion:
+            current.deletion && !operatorTakesOver(current.deletion)
+              ? current.deletion
+              : {
+                  requested_at: now.toISOString(),
+                  collect_after: collectAfter,
+                  ...(opts.by ? { by: opts.by } : {}),
+                },
         }
       })
       if (!committed.ok) {
@@ -245,6 +286,25 @@ export async function deleteRepo(
     return superseded(repoId, keys, false, 'the index moved under the collection')
   }
 
+  // The floor goes before the record: once the Index is gone nothing else
+  // remembers which tokens were refused, and a write that fails here must stop
+  // the collection rather than let the name come back with a clean slate. For
+  // every collection, an expired repository's included: whoever takes the
+  // name next must not inherit the tokens issued for this one.
+  await writeRevocationFloor(
+    store,
+    repoId,
+    laterInstant(index.tokens_valid_since, now.toISOString()),
+  )
+  // One floor is written per collection and none is ever needed for longer
+  // than a token can live, so the old ones are cleared as new ones are made.
+  // The sweep collects many repositories in a run and prunes once itself.
+  if (opts.pruneFloors !== false) {
+    await pruneRevocationFloors(store, { now }).catch((err) => {
+      console.warn(`walgit: revocation floors not pruned: ${(err as Error).message}`)
+    })
+  }
+
   // The record goes first. From here on the objects are unreferenced, so a
   // crash at any point below leaves orphans the collector reclaims — never an
   // index naming an object that is gone.
@@ -284,4 +344,64 @@ function superseded(repoId: string, keys: string[], dryRun: boolean, why: string
     retained: keys.map((key) => ({ key, reason: `${why} — nothing was changed` })),
     dryRun,
   }
+}
+
+/**
+ * How long after its instant a revocation floor is kept: the longest a scoped
+ * token can live under ANY configuration (`SCOPED_TOKEN_LIFETIME_CEILING_SECONDS`,
+ * which the lifetime setting cannot exceed), plus the clock skew a token is
+ * honoured for past `exp`, plus a day.
+ *
+ * Why that can never bring a revoked token back: a floor refuses tokens issued
+ * before its instant. A token is only ever accepted if `exp - iat` is within
+ * the ceiling, so one issued before the floor expired, on its own, no later
+ * than the floor's instant plus the ceiling plus the skew. Past that there is
+ * no token left for the floor to refuse, whatever the lifetime setting is
+ * changed to later, because the ceiling is not a setting.
+ */
+export const REVOCATION_FLOOR_KEPT_MS =
+  (SCOPED_TOKEN_LIFETIME_CEILING_SECONDS + SCOPED_TOKEN_SKEW_SECONDS) * 1000 + 24 * 60 * 60 * 1000
+
+/**
+ * Delete revocation floors nothing needs any more, so they do not accumulate
+ * for the life of the bucket. Returns the names whose floor was removed.
+ *
+ * At most `maxReads` floors are read per call, starting from a random one, so
+ * a call costs one LIST and a bounded number of reads however many there are,
+ * and repeated calls reach them all.
+ *
+ * A floor is removed only when (1) it is older than `REVOCATION_FLOOR_KEPT_MS`
+ * and (2) no Index exists for its name. The second is about a race, not about
+ * need: the store has no conditional delete, so a floor read as old could be
+ * rewritten by a collection of the same name just before this deletes it, and
+ * the new instant would be lost. A collection needs an Index, so a name with
+ * none cannot be mid-collection; for the loss to happen the name would have to
+ * be created, deleted, and collected past its grace period inside the one
+ * round trip between that check and the delete.
+ */
+export async function pruneRevocationFloors(
+  store: ObjectStore,
+  opts: { now?: Date; maxReads?: number } = {},
+): Promise<string[]> {
+  const now = (opts.now ?? new Date()).getTime()
+  const maxReads = opts.maxReads ?? 25
+  const keys = (await store.list(REVOCATION_PREFIX)).filter((key) => key.endsWith('.json'))
+  const pruned: string[] = []
+  const start = keys.length === 0 ? 0 : Math.floor(Math.random() * keys.length)
+  for (let i = 0; i < Math.min(maxReads, keys.length); i++) {
+    const key = keys[(start + i) % keys.length]!
+    const repoId = key.slice(REVOCATION_PREFIX.length, -'.json'.length)
+    let since: string | null
+    try {
+      since = await readRevocationFloor(store, repoId)
+    } catch {
+      // Malformed: kept. A floor that cannot be read is never read as "none".
+      continue
+    }
+    if (since === null || Date.parse(since) + REVOCATION_FLOOR_KEPT_MS > now) continue
+    if ((await store.get(indexKey(repoId))) !== null) continue
+    await store.delete(key)
+    pruned.push(repoId)
+  }
+  return pruned
 }

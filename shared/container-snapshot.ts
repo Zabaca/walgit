@@ -171,15 +171,26 @@ export function shouldSnapshot(state: {
 export const BOOT_MARKER = '/tmp/walgit-booted'
 
 /**
+ * The file in each cached repository whose mtime says when it was last asked
+ * for (`src/cache-evict.ts`). Named here, in the shared half, because the
+ * change check below has to leave it out.
+ */
+export const USED_MARKER = 'walgit-used'
+
+/**
  * The command that answers it: prints a changed path, or nothing.
  *
  * `head -1` rather than `find -quit`, which busybox's `find` may not have.
  * Paths are taken from the marker, so this never names the cache directly.
+ *
+ * `USED_MARKER` is not a change. It moves on every request, a read included,
+ * so counting it would make every container that served anything at all take
+ * a new snapshot of a cache that is byte for byte the one it restored.
  */
 export const DISK_CHANGED_COMMAND = [
   'sh',
   '-c',
-  `find "$(cat ${BOOT_MARKER})" -newer ${BOOT_MARKER} | head -1`,
+  `find "$(cat ${BOOT_MARKER})" -newer ${BOOT_MARKER} ! -name ${USED_MARKER} | head -1`,
 ]
 
 /**

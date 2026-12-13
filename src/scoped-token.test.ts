@@ -12,6 +12,7 @@ import {
   mintScopedToken,
   parseTokenPublicKeys,
   type ScopedClaims,
+  SCOPED_TOKEN_MAX_LIFETIME_SECONDS,
   SCOPED_TOKEN_SKEW_SECONDS,
   scopeAllowsRead,
   scopedAccessOf,
@@ -19,6 +20,7 @@ import {
   scopeRefusal,
   scopeTargetOf,
   scopedTokenExpired,
+  scopedTokenMaxLifetime,
   scopedWatchRefusal,
   tokenPublicKeysConfigError,
   verifyScopedToken,
@@ -405,5 +407,57 @@ describe('review hardening', () => {
     expect(scopedWatchRefusal(scoped, ['alpha', 'beta'])).toBe('forbidden')
     expect(scopedWatchRefusal({ kind: 'invalid', reason: 'x' }, ['alpha'])).toBe('unauthorized')
     expect(scopedWatchRefusal({ kind: 'unscoped' }, ['beta'])).toBeNull()
+  })
+})
+
+describe('a token cannot be good for ever', () => {
+  const DAY = 24 * 60 * 60
+
+  test('thirty days is the longest lifetime, exp minus iat', async () => {
+    const edge = await mint({ iat: NOW - 10, exp: NOW - 10 + 30 * DAY })
+    expect((await verifyScopedToken(edge, issuer.publicKey, NOW_MS)).ok).toBe(true)
+    const over = await mint({ iat: NOW - 10, exp: NOW - 10 + 30 * DAY + 1 })
+    expect(await verifyScopedToken(over, issuer.publicKey, NOW_MS)).toEqual({
+      ok: false,
+      reason: 'token lifetime (exp - iat) is longer than 30 days',
+    })
+  })
+
+  test('the cap is a setting: a deployment can shorten or lengthen it', async () => {
+    const twoHours = await mint({ iat: NOW - 10, exp: NOW - 10 + 2 * 3600 })
+    expect(await verifyScopedToken(twoHours, issuer.publicKey, NOW_MS, 3600)).toEqual({
+      ok: false,
+      reason: 'token lifetime (exp - iat) is longer than 1 hour',
+    })
+    expect((await verifyScopedToken(twoHours, issuer.publicKey, NOW_MS, 2 * 3600)).ok).toBe(true)
+    const ninetyDays = await mint({ iat: NOW - 10, exp: NOW - 10 + 90 * DAY })
+    expect((await verifyScopedToken(ninetyDays, issuer.publicKey, NOW_MS, 90 * DAY)).ok).toBe(true)
+  })
+
+  test('the setting reads as the default when unset, blank, zero or junk', () => {
+    for (const raw of [undefined, '', ' ', '0', '-5', 'forever']) {
+      expect(scopedTokenMaxLifetime(raw)).toBe(SCOPED_TOKEN_MAX_LIFETIME_SECONDS)
+    }
+    expect(SCOPED_TOKEN_MAX_LIFETIME_SECONDS).toBe(30 * DAY)
+    expect(scopedTokenMaxLifetime('3600')).toBe(3600)
+  })
+
+  test('the cap reaches the request path through the handler configuration', async () => {
+    const twoHours = await mint({ iat: NOW - 10, exp: NOW - 10 + 2 * 3600 })
+    const judged = (maxLifetimeSeconds?: number) =>
+      scopedAccessOf(`Bearer ${twoHours}`, {
+        keys: issuer.publicKey,
+        known: [],
+        now: () => NOW_MS,
+        maxLifetimeSeconds,
+      })
+    expect((await judged()).kind).toBe('scoped')
+    expect((await judged(3600)).kind).toBe('invalid')
+  })
+
+  test('an exp at the end of time is refused, not trusted', async () => {
+    const forever = await mint({ exp: 9_000_000_000_000 })
+    const verdict = await verifyScopedToken(forever, issuer.publicKey, NOW_MS)
+    expect(verdict.ok).toBe(false)
   })
 })

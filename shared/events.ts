@@ -22,8 +22,10 @@
  * the socket is not the only transport that validates a repository name.
  */
 
-import { authorizedBy } from './credentials'
+import { authorizedBy, constantTimeEquals, presentedCredential } from './credentials'
+import { positiveNumber } from './policy'
 import { PROPOSAL_ID, REF_NAME, REPO_ID, ZERO_OID } from './protocol'
+import type { ScopedAccess } from './scoped-token'
 
 /** One repository, and optionally the refs within it that matter. */
 export interface WatchEntry {
@@ -78,6 +80,124 @@ export type Parsed<T> = { ok: true; value: T } | { ok: false; error: string }
  */
 export const MAX_WATCH_ENTRIES = 64
 export const MAX_REFS_PER_ENTRY = 256
+
+/**
+ * How many sockets one Durable Object holds, and how many of them one source
+ * may hold.
+ *
+ * The object is one for the whole deployment (`worker/events-do.ts`), every
+ * announcement walks all of its sockets, and each socket costs memory and a
+ * slot in that walk, so a client opening sockets without end is a cost every
+ * other client pays. The defaults suit a subscriber that needs one socket (a
+ * `watch` names up to `MAX_WATCH_ENTRIES` repositories): a source holding
+ * `MAX_SOCKETS_PER_SOURCE` is leaking them, and the total bounds what the leak
+ * can reach. A deployment whose subscribers all present one shared secret
+ * raises the second (`socketLimitsFromEnv`).
+ */
+export const MAX_SOCKETS_TOTAL = 1000
+export const MAX_SOCKETS_PER_SOURCE = 25
+
+export interface SocketLimits {
+  /** Sockets across every source. */
+  total: number
+  /** Sockets one source (`socketSourceOf`) may hold at once. */
+  perSource: number
+}
+
+export const DEFAULT_SOCKET_LIMITS: SocketLimits = {
+  total: MAX_SOCKETS_TOTAL,
+  perSource: MAX_SOCKETS_PER_SOURCE,
+}
+
+/**
+ * The limits a deployment configured (`WALGIT_MAX_EVENT_SOCKETS`,
+ * `WALGIT_MAX_EVENT_SOCKETS_PER_SOURCE`), each falling back to its default
+ * when unset, blank, fractional or non-positive: zero would refuse every
+ * subscriber, and a typo must not silently become that.
+ */
+export function socketLimitsFromEnv(env: {
+  WALGIT_MAX_EVENT_SOCKETS?: string
+  WALGIT_MAX_EVENT_SOCKETS_PER_SOURCE?: string
+}): SocketLimits {
+  const whole = (raw: string | undefined): number | null => {
+    const value = positiveNumber(raw)
+    return value !== null && Number.isInteger(value) ? value : null
+  }
+  return {
+    total: whole(env.WALGIT_MAX_EVENT_SOCKETS) ?? MAX_SOCKETS_TOTAL,
+    perSource: whole(env.WALGIT_MAX_EVENT_SOCKETS_PER_SOURCE) ?? MAX_SOCKETS_PER_SOURCE,
+  }
+}
+
+/**
+ * Who a socket is counted against: what was VERIFIED about its opener, never
+ * the header it sent.
+ *
+ * The header is the caller's to vary. One holder of one secret can send it as
+ * `Bearer`, `bearer` or Basic under any username; one tenant can mint a fresh
+ * scoped token per socket; and on a public deployment the edge checks no
+ * credential at all, so a header there is whatever a stranger typed. Counting
+ * headers would let any one of them open sockets up to the total and shut
+ * every other subscriber out. So:
+ *
+ *   - a verified scoped token counts as its tenant (`sub`), or as its
+ *     repository where the issuer names no tenant;
+ *   - a deployment secret counts as that secret (a digest of it, so the
+ *     secret itself is not copied onto the socket a second time), however it
+ *     was spelled;
+ *   - anything else is unverified, and counts as the address it came from.
+ *     With no address to read, such sockets share one count.
+ */
+export async function socketSourceOf(input: {
+  authorization: string | null
+  /** The client's address as the platform reports it, never a header a client can set. */
+  address: string | null
+  /** The deployment's own secrets (`WALGIT_HTTP_TOKENS`). */
+  tokens: readonly string[]
+  /** What the credential verified as (`scopedAccessOf`). */
+  scoped: ScopedAccess
+}): Promise<string> {
+  if (input.scoped.kind === 'scoped') {
+    const { sub, repo } = input.scoped.claims
+    return sub !== undefined && sub !== '' ? `tenant:${sub}` : `repository:${repo}`
+  }
+  const presented = presentedCredential(input.authorization ?? '')
+  if (presented) {
+    // Every secret is compared, so the answer takes the same time whichever
+    // (if any) matched.
+    let matched: string | null = null
+    for (const token of input.tokens) {
+      if (token !== '' && constantTimeEquals(token, presented)) matched = token
+    }
+    if (matched !== null) {
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(matched))
+      const hex = [...new Uint8Array(digest).subarray(0, 8)]
+        .map((byte) => byte.toString(16).padStart(2, '0'))
+        .join('')
+      return `secret:${hex}`
+    }
+  }
+  const address = (input.address ?? '').trim()
+  return `address:${address === '' ? 'unknown' : address}`
+}
+
+/**
+ * May a new socket be accepted, given the sources already holding one?
+ *
+ * Pure, so the rule is tested without a Workers runtime. `held` is one entry
+ * per open socket: the source it was counted against (`socketSourceOf`).
+ */
+export function admitSocket(
+  held: readonly string[],
+  source: string,
+  limits: SocketLimits = DEFAULT_SOCKET_LIMITS,
+): { ok: true } | { ok: false; reason: 'full' | 'source' } {
+  if (held.length >= limits.total) return { ok: false, reason: 'full' }
+  let same = 0
+  for (const other of held) if (other === source) same += 1
+  if (same >= limits.perSource) return { ok: false, reason: 'source' }
+  return { ok: true }
+}
 
 /**
  * May this request watch?

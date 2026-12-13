@@ -68,6 +68,22 @@ export function uploadPackKey(fingerprint: string): string {
   return `${UPLOAD_PACK_PREFIX}${fingerprint}.json`
 }
 
+/**
+ * Where a repository's revocation floor survives the repository.
+ *
+ * `tokens_valid_since` lives in the Index, and the Index is deleted when a
+ * repository is collected, which would hand every token ever issued for the
+ * name back its validity the moment the name was created again. This one small
+ * object is written first, outside `repos/` for the reason `UPLOAD_PACK_PREFIX`
+ * is (no repository walk reaches it and no repository id can name it), and a
+ * new Index for the name starts from it.
+ */
+export const REVOCATION_PREFIX = 'walgit/revocations/'
+
+export function revocationFloorKey(repoId: string): string {
+  return `${REVOCATION_PREFIX}${repoId}.json`
+}
+
 /** Zero-padded to 12 digits so lexicographic key order is numeric order. */
 export function walKey(repoId: string, seq: number, ulid: string, ext: 'pack' | 'idx'): string {
   return `${walPrefix(repoId)}${String(seq).padStart(12, '0')}-${ulid}.${ext}`

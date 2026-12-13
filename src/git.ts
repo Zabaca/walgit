@@ -228,6 +228,119 @@ export function gitBounded(
   return { outcome: 'ok', stdout, stderr }
 }
 
+/**
+ * `gitBounded` that does not block the event loop.
+ *
+ * `gitBounded` is `spawnSync`: for as long as git runs, up to `timeoutMs`, the
+ * one Bun process that also pipes every clone and push body does nothing else.
+ * A compare is the caller that can make that long, and its cost is set by
+ * whoever pushed the two refs, so one tenant's slow diff stalled every
+ * tenant's traffic. This is the same contract (`limit` bytes of stdout, then
+ * the child is killed and the cut-off bytes come back as `overflowed`; past
+ * `timeoutMs` it is killed and the answer is `timed-out`), run through
+ * `Bun.spawn` so the loop keeps serving while git works.
+ *
+ * `signal`, when given, ends the wait the way the deadline does: the caller
+ * stopped listening (a client that disconnected), so git is killed at once and
+ * the answer is `timed-out`. Without it a compare nobody will read would hold
+ * its slot in the gate, and the CPU, for the rest of its budget.
+ *
+ * Stderr is drained and kept only up to `STDERR_KEEP` bytes: a child that fills
+ * an unread pipe blocks, which here would read as a timeout, and an unbounded
+ * read of it would be the memory bound this function exists to provide.
+ */
+const STDERR_KEEP = 64 * 1024
+
+export async function gitBoundedAsync(
+  args: readonly string[],
+  bounds: { limit: number; timeoutMs: number; signal?: AbortSignal },
+  opts: GitOptions = {},
+): Promise<{
+  outcome: 'ok' | 'overflowed' | 'timed-out' | 'failed'
+  stdout: Uint8Array
+  stderr: string
+}> {
+  // Nobody is waiting: do not start git only to kill it.
+  if (bounds.signal?.aborted) return { outcome: 'timed-out', stdout: new Uint8Array(), stderr: '' }
+  const child = Bun.spawn(['git', ...argv(args, opts)], {
+    env: childEnv(opts),
+    stdin: opts.input === undefined ? 'ignore' : new TextEncoder().encode(opts.input),
+    stdout: 'pipe',
+    stderr: 'pipe',
+  })
+  let timedOut = false
+  let overflowed = false
+  const outReader = child.stdout.getReader()
+  const errReader = child.stderr.getReader()
+  // Kill the child AND stop reading. Killing alone is not enough: a process git
+  // started (a hook, an alias) can hold the pipe open past git's own death, and
+  // waiting for end-of-file would make a timeout take as long as the thing it
+  // was meant to cut short.
+  const stop = () => {
+    child.kill('SIGKILL')
+    void outReader.cancel().catch(() => undefined)
+    void errReader.cancel().catch(() => undefined)
+  }
+  const giveUp = () => {
+    timedOut = true
+    stop()
+  }
+  const timer = setTimeout(giveUp, Math.max(1, bounds.timeoutMs))
+  bounds.signal?.addEventListener('abort', giveUp, { once: true })
+
+  const readStdout = async (): Promise<Uint8Array> => {
+    const chunks: Uint8Array[] = []
+    let total = 0
+    for (;;) {
+      const { done, value } = await outReader.read()
+      if (done) break
+      if (total + value.byteLength > bounds.limit) {
+        const keep = bounds.limit - total
+        if (keep > 0) chunks.push(value.subarray(0, keep))
+        total = bounds.limit
+        overflowed = true
+        stop()
+        break
+      }
+      chunks.push(value)
+      total += value.byteLength
+    }
+    const out = new Uint8Array(total)
+    let at = 0
+    for (const chunk of chunks) {
+      out.set(chunk, at)
+      at += chunk.byteLength
+    }
+    return out
+  }
+
+  const readStderr = async (): Promise<string> => {
+    const chunks: Uint8Array[] = []
+    let kept = 0
+    for (;;) {
+      const { done, value } = await errReader.read()
+      if (done) break
+      if (kept < STDERR_KEEP) {
+        const piece = value.subarray(0, STDERR_KEEP - kept)
+        chunks.push(piece)
+        kept += piece.byteLength
+      }
+    }
+    return new TextDecoder().decode(Buffer.concat(chunks))
+  }
+
+  try {
+    const [stdout, stderr, status] = await Promise.all([readStdout(), readStderr(), child.exited])
+    if (timedOut) return { outcome: 'timed-out', stdout: new Uint8Array(), stderr }
+    if (overflowed) return { outcome: 'overflowed', stdout, stderr }
+    if (status !== 0) return { outcome: 'failed', stdout, stderr }
+    return { outcome: 'ok', stdout, stderr }
+  } finally {
+    clearTimeout(timer)
+    bounds.signal?.removeEventListener('abort', giveUp)
+  }
+}
+
 /** git, where a non-zero exit is a bug rather than an answer. */
 export function gitOrThrow(args: readonly string[], opts: GitOptions = {}): GitResult {
   const res = git(args, opts)
@@ -237,12 +350,6 @@ export function gitOrThrow(args: readonly string[], opts: GitOptions = {}): GitR
   return res
 }
 
-/**
- * `git` without blocking the event loop, for the one caller that runs git on
- * the request path of a process also serving pushes: an admin seed
- * (`src/admin.ts`), whose push runs the hooks and their network round trips.
- * Same environment and argv rules as `git`; `input` is written to stdin.
- */
 /**
  * `gitAsync` under a deadline: the child is killed once `timeoutMs` passes and
  * the answer says so (`timedOut`), with whatever it had written by then.
@@ -282,6 +389,12 @@ export async function gitAsyncWithin(
   }
 }
 
+/**
+ * `git` without blocking the event loop, for the one caller that runs git on
+ * the request path of a process also serving pushes: an admin seed
+ * (`src/admin.ts`), whose push runs the hooks and their network round trips.
+ * Same environment and argv rules as `git`; `input` is written to stdin.
+ */
 export async function gitAsync(args: readonly string[], opts: GitOptions = {}): Promise<GitResult> {
   const child = Bun.spawn(['git', ...argv(args, opts)], {
     env: childEnv(opts),

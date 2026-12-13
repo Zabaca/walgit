@@ -28,7 +28,7 @@ import * as path from 'node:path'
 
 import { indexKey } from '../shared/keys'
 import type { ObjectStore } from '../shared/store'
-import { emptyIndex, loadIndex } from '../shared/wal-index'
+import { loadIndex } from '../shared/wal-index'
 import { deleteRepo, type DeleteResult } from './delete-repo'
 import { git, gitAsync, type GitOptions } from './git'
 import type { ResolvedRepo } from './repo'
@@ -150,7 +150,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  */
 export function identPart(value: unknown): value is string {
   return (
-    typeof value === 'string' && value.trim() !== '' && !/[<>]/.test(value) && !hasControl(value)
+    typeof value === 'string' &&
+    value.trim() !== '' &&
+    !/[<>]/.test(value) &&
+    !hasControl(value) &&
+    // git strips whitespace and these from an ident and refuses one that is
+    // nothing but them (`commit-tree: name consists only of disallowed
+    // characters`), a caller's mistake, so it is caught here as a 400 and not
+    // met halfway through a merge as a failure that reads as retryable.
+    /[^\s.,:;"'\\]/.test(value)
   )
 }
 
@@ -308,9 +316,12 @@ export function createAdminOps(deps: AdminDeps): AdminOps {
       // same 409 a create of an existing repository gets. Nothing before this
       // line writes anything. `created_at` is what expiry dates the
       // repository by until its first push.
+      // Starting from `loadIndex`, not `emptyIndex`: a name that was deleted
+      // before comes back carrying the floor its tokens were left under.
+      const { index: base } = await loadIndex(deps.store, repo.repoId)
       const claimed = await commitIndex(
         deps.store,
-        { ...emptyIndex(repo.repoId), created_at: now().toISOString() },
+        { ...base, created_at: now().toISOString() },
         null,
       )
       if (!claimed.ok) {

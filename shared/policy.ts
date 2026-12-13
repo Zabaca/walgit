@@ -121,3 +121,58 @@ export function describeWindow(seconds: number): string {
   }
   return `${whole} seconds`
 }
+
+/**
+ * Cloudflare's request-body limit on the Free and Pro plans: 100 MB, decimal.
+ * A push bigger than the limit in front of a deployment never reaches walgit:
+ * the edge refuses it after the whole upload, and a client reads the closed
+ * connection as a dropped network rather than as a limit. A deployment behind
+ * a different limit (another plan, another proxy) says so with
+ * `WALGIT_EDGE_BODY_LIMIT_BYTES`.
+ */
+export const EDGE_BODY_LIMIT_BYTES = 100_000_000
+
+/**
+ * The per-push cap (`WALGIT_MAX_PUSH_BYTES`) a deployment behind the default
+ * limit should set: 90 MiB, which leaves the pack's neighbours in the request
+ * body (the ref commands and, on a signed push, the certificate) several MiB
+ * of room.
+ */
+export const RECOMMENDED_MAX_PUSH_BYTES = 90 * 1024 * 1024
+
+/** The cap to recommend behind `edgeLimitBytes`: 90 MiB by default, else nine tenths of it. */
+export function recommendedMaxPushBytes(edgeLimitBytes: number = EDGE_BODY_LIMIT_BYTES): number {
+  return edgeLimitBytes === EDGE_BODY_LIMIT_BYTES
+    ? RECOMMENDED_MAX_PUSH_BYTES
+    : Math.floor(edgeLimitBytes * 0.9)
+}
+
+/**
+ * What to tell an operator whose per-push cap is unset or sits where the edge
+ * would refuse a push first, or `null` when it is fine.
+ *
+ * Asked at boot, where the configuration lives: a number repeated in a test
+ * next to its own copy cannot notice a deployment that set something else.
+ * With no cap walgit accepts whatever it is sent, so the first oversized push
+ * is refused by the edge instead, in the worse words.
+ */
+export function pushCapAdvice(
+  maxPushBytes: number | null,
+  edgeLimitBytes: number = EDGE_BODY_LIMIT_BYTES,
+): string | null {
+  const room = 1024 * 1024
+  const recommended = recommendedMaxPushBytes(edgeLimitBytes)
+  if (maxPushBytes === null) {
+    return (
+      `walgit: no per-push size cap is set (WALGIT_MAX_PUSH_BYTES). Behind a ${edgeLimitBytes} byte request-body limit a larger ` +
+      `push is refused at the edge after the whole upload, which a client reads as a dropped network. Set it to ${recommended} or lower.`
+    )
+  }
+  if (maxPushBytes + room >= edgeLimitBytes) {
+    return (
+      `walgit: WALGIT_MAX_PUSH_BYTES is ${maxPushBytes}, too close to a ${edgeLimitBytes} byte request-body limit to be reached: ` +
+      `the edge refuses a push before walgit can. Set it to ${recommended} or lower.`
+    )
+  }
+  return null
+}

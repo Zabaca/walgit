@@ -28,7 +28,7 @@ import {
   type Comparison,
   type TreeEntry,
 } from '../shared/browse'
-import { git, gitBounded, gitBytes } from './git'
+import { git, gitBoundedAsync, gitBytes } from './git'
 
 /** git's modes, as the four kinds a reader can actually see apart. */
 const SYMLINK_MODE = '120000'
@@ -243,6 +243,11 @@ export interface CompareLimits {
   maxDiffBytes: number
   /** Wall-clock budget for every git command of one compare, together. */
   timeoutMs: number
+  /**
+   * Aborted when the caller stopped waiting (the request's own signal): git is
+   * killed at once and the compare answers as one that ran out of time.
+   */
+  signal?: AbortSignal
 }
 
 /** A comparison, with the two commits it was read at. */
@@ -293,12 +298,24 @@ export async function compareRevs(
   limits: CompareLimits,
 ): Promise<CompareResult | 'unrelated' | 'too-large' | null> {
   const deadline = Date.now() + limits.timeoutMs
-  const run = (args: string[], limit: number, opts: Parameters<typeof gitBounded>[2] = {}) =>
-    gitBounded(args, { limit, timeoutMs: Math.max(1, deadline - Date.now()) }, { gitDir, ...opts })
+  // Async, so the process that also serves pushes keeps serving while git
+  // works: the four commands below can take the whole deadline between them.
+  const run = (args: string[], limit: number, opts: Parameters<typeof gitBoundedAsync>[2] = {}) =>
+    gitBoundedAsync(
+      args,
+      {
+        limit,
+        timeoutMs: Math.max(1, deadline - Date.now()),
+        ...(limits.signal ? { signal: limits.signal } : {}),
+      },
+      { gitDir, ...opts },
+    )
 
   const peeled: string[] = []
   for (const rev of [base, head]) {
-    const res = run(['rev-parse', '--verify', '--quiet'], 4096, { operands: [`${rev}^{commit}`] })
+    const res = await run(['rev-parse', '--verify', '--quiet'], 4096, {
+      operands: [`${rev}^{commit}`],
+    })
     if (res.outcome === 'timed-out') return 'too-large'
     const oid = text(res.stdout).trim()
     if (res.outcome !== 'ok' || !OID.test(oid)) return null
@@ -306,16 +323,20 @@ export async function compareRevs(
   }
   const [baseCommit, headCommit] = peeled as [string, string]
 
-  const mb = run(['merge-base'], 4096, { operands: [baseCommit, headCommit] })
+  const mb = await run(['merge-base'], 4096, { operands: [baseCommit, headCommit] })
   if (mb.outcome === 'timed-out') return 'too-large'
   const mergeBase = text(mb.stdout).trim()
   // A failure with no output is "no common ancestor": two histories, both real.
   if (mb.outcome === 'failed' && mergeBase === '') return 'unrelated'
   if (mb.outcome !== 'ok' || !OID.test(mergeBase)) return null
 
-  const summary = run(['diff', ...DIFF_FLAGS, '--raw', '--numstat', '-z'], SUMMARY_MAX_BYTES, {
-    operands: [mergeBase, headCommit],
-  })
+  const summary = await run(
+    ['diff', ...DIFF_FLAGS, '--raw', '--numstat', '-z'],
+    SUMMARY_MAX_BYTES,
+    {
+      operands: [mergeBase, headCommit],
+    },
+  )
   if (summary.outcome === 'timed-out' || summary.outcome === 'overflowed') return 'too-large'
   if (summary.outcome !== 'ok') return null
   const all = parseSummary(text(summary.stdout))
@@ -339,11 +360,15 @@ export async function compareRevs(
     const paths = capped
       ? files.flatMap((file) => (file.previousPath ? [file.previousPath, file.path] : [file.path]))
       : []
-    const res = run(['-c', 'core.quotePath=false', 'diff', ...DIFF_FLAGS], limits.maxDiffBytes, {
-      operands: [mergeBase, headCommit],
-      paths,
-      env: { GIT_LITERAL_PATHSPECS: '1' },
-    })
+    const res = await run(
+      ['-c', 'core.quotePath=false', 'diff', ...DIFF_FLAGS],
+      limits.maxDiffBytes,
+      {
+        operands: [mergeBase, headCommit],
+        paths,
+        env: { GIT_LITERAL_PATHSPECS: '1' },
+      },
+    )
     if (res.outcome === 'timed-out') return 'too-large'
     if (res.outcome === 'failed') return null
     let bytes = res.stdout

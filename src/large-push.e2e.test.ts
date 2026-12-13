@@ -7,6 +7,12 @@
  * than the size that is convenient to test. The packs are random bytes, so git
  * cannot compress them below the size they are named for.
  *
+ * What this does NOT show: that the 10–20 MiB pushes which failed against the
+ * public deployment (`docs/research/agentgit-load-2026-09-16.md`) now work. This
+ * is loopback (no edge, no TLS, no slow uplink), and the same pushes passed
+ * here before any fix. Only a run against a deployment, through its real edge,
+ * checks that.
+ *
  * Out of process on purpose: the node is `src/server.ts` started as the
  * container starts it (`e2e/harness.ts`), so the request body crosses a real
  * socket into `Bun.serve`, then `git http-backend`'s stdin, then the hooks and
@@ -20,23 +26,17 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 
 import { Run, type WalgitNode, git, gitOk } from '../e2e/harness'
+import { EDGE_BODY_LIMIT_BYTES, RECOMMENDED_MAX_PUSH_BYTES } from '../shared/policy'
 import { loadIndex } from '../shared/wal-index'
 
 const MiB = 1024 * 1024
 
 /**
- * The cap the public instance sets (`WALGIT_MAX_PUSH_BYTES` in
- * `packages/infra/environments/production/walgit-public.ts`), repeated here so
- * the push it advertises is the push this file makes.
+ * The cap a deployment behind Cloudflare's request-body limit should set. The
+ * constant lives in `shared/policy.ts`, beside `pushCapAdvice`, which is what
+ * checks a real deployment's configuration against it at boot.
  */
-const MAX_PUSH_BYTES = 90 * MiB
-
-/**
- * Cloudflare's request-body limit on the Free and Pro plans: 100 MB, decimal.
- * A cap above it is one the edge refuses before walgit can, with a 413 after
- * the whole upload, which a client reads as a dropped network.
- */
-const EDGE_BODY_LIMIT_BYTES = 100_000_000
+const MAX_PUSH_BYTES = RECOMMENDED_MAX_PUSH_BYTES
 
 let run: Run
 let node: WalgitNode
@@ -96,9 +96,11 @@ describe('large pushes', () => {
     for (const result of results) await expectInLog(result.repoId, result.oid)
   }, 120_000)
 
-  test('the advertised cap sits under the edge body limit, with room for the commands', () => {
+  test('the recommended cap sits under the edge body limit, with room for the commands', () => {
     // The request body is the pack plus the ref commands and, on a signed push,
-    // the certificate: a few KiB. A MiB of room is far more than either.
+    // the certificate: a few KiB. A MiB of room is far more than either. This
+    // is a fact about the two constants; whether a DEPLOYMENT set the cap is
+    // `pushCapAdvice`'s question, asked at boot and tested in `policy.test.ts`.
     expect(MAX_PUSH_BYTES + MiB).toBeLessThan(EDGE_BODY_LIMIT_BYTES)
   })
 

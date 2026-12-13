@@ -9,7 +9,14 @@
  */
 import { describe, expect, test } from 'bun:test'
 
-import { describeBytes, positiveNumber } from '../shared/policy'
+import {
+  describeBytes,
+  EDGE_BODY_LIMIT_BYTES,
+  positiveNumber,
+  pushCapAdvice,
+  RECOMMENDED_MAX_PUSH_BYTES,
+  recommendedMaxPushBytes,
+} from '../shared/policy'
 
 describe('positiveNumber', () => {
   test('reads a configured limit', () => {
@@ -36,5 +43,35 @@ describe('describeBytes', () => {
     expect(describeBytes(512)).toBe('512 bytes')
     expect(describeBytes(103809024)).toBe('99 MiB (103809024 bytes)')
     expect(describeBytes(2 * 1024 ** 3)).toBe('2 GiB (2147483648 bytes)')
+  })
+})
+
+describe('pushCapAdvice: the cap a deployment behind the edge body limit should have', () => {
+  test('the recommended cap is fine', () => {
+    expect(pushCapAdvice(RECOMMENDED_MAX_PUSH_BYTES)).toBeNull()
+    expect(pushCapAdvice(10 * 1024 * 1024)).toBeNull()
+  })
+
+  test('no cap at all is worth saying, with the number to set', () => {
+    const advice = pushCapAdvice(null)
+    expect(advice).toContain('WALGIT_MAX_PUSH_BYTES')
+    expect(advice).toContain(String(RECOMMENDED_MAX_PUSH_BYTES))
+  })
+
+  test('a deployment behind another limit is judged against that one', () => {
+    const limit = 500_000_000
+    // 200 MiB is over the default limit and well under this one.
+    expect(pushCapAdvice(200 * 1024 * 1024)).not.toBeNull()
+    expect(pushCapAdvice(200 * 1024 * 1024, limit)).toBeNull()
+    expect(pushCapAdvice(limit, limit)).toContain(String(recommendedMaxPushBytes(limit)))
+    expect(recommendedMaxPushBytes(limit)).toBe(450_000_000)
+    expect(recommendedMaxPushBytes()).toBe(RECOMMENDED_MAX_PUSH_BYTES)
+  })
+
+  test('a cap the edge would refuse first is flagged, up to and past the limit', () => {
+    expect(pushCapAdvice(EDGE_BODY_LIMIT_BYTES)).not.toBeNull()
+    expect(pushCapAdvice(EDGE_BODY_LIMIT_BYTES - 1024)).not.toBeNull()
+    // …but one with a MiB of room for the commands is not.
+    expect(pushCapAdvice(EDGE_BODY_LIMIT_BYTES - 2 * 1024 * 1024)).toBeNull()
   })
 })

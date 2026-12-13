@@ -12,11 +12,14 @@
  */
 
 import * as fs from 'node:fs'
+import * as os from 'node:os'
+import * as path from 'node:path'
 
 import { capabilitiesFrom } from '../shared/capabilities'
+import { EDGE_BODY_LIMIT_BYTES, flagEnabled, positiveNumber, pushCapAdvice } from '../shared/policy'
 import { BOOT_MARKER } from '../shared/container-snapshot'
 import { parseTokens } from '../shared/credentials'
-import { tokenPublicKeysConfigError } from '../shared/scoped-token'
+import { scopedTokenMaxLifetime, tokenPublicKeysConfigError } from '../shared/scoped-token'
 import { createAdminOps } from './admin'
 import { createMergeOps } from './merge'
 import { signerListsEnabled } from './signers'
@@ -24,14 +27,17 @@ import { announceConfigFromEnv, announceTokensRevoked } from './announce'
 import { TokenRevocationReader } from '../shared/token-revocation'
 import { compareRevs, listCommits, listTree, readBlob, statBlob } from './browse'
 import { clearBootResidue } from './boot-residue'
+import { forwardDetachedLog } from './detached-log'
 import { ensureBareRepo } from './cache'
+import { ensureCacheRoom, roomOptionsFromEnv, touchUsed } from './cache-evict'
+import { compareLimitsFromEnv } from './compute-gate'
 import { configuredDeleteGraceMs } from './delete-repo'
 import { publishUploadPackAtBoot } from './edge-refs'
 import { configuredClaimedExpiryMs, configuredExpiryMs, expireRepos } from './expire'
 import { createHttpHandler, type SweepOptions } from './http'
 import { privateReposConfigError, privateReposEnabled, privateReposSeed } from './private'
 import { gitAncestry, isProposalRef, listProposals } from './proposals'
-import { resolveRepo } from './repo'
+import { type ResolvedRepo, resolveRepo } from './repo'
 import { sshReadVerifier } from './ssh-signature'
 import { runGitHttpBackend } from './git-backend'
 import type { ObjectStore } from '../shared/store'
@@ -41,6 +47,44 @@ import { lastPushOf } from '../shared/repo-list'
 import { loadIndex } from '../shared/wal-index'
 
 const reposDir = process.env.WALGIT_REPOS_DIR ?? '/srv/walgit/repos'
+
+/**
+ * `ensureBareRepo`, for a request: it also keeps the disk from filling.
+ *
+ * Here and not in `ensureBareRepo` because that function is shared with the
+ * operator CLI, which materializes into a directory the operator chose, and
+ * evicting "idle `*.git` directories beside it" there could remove somebody's
+ * own repositories. This process owns `reposDir`, so this is the one place it is
+ * safe to. Checked when a repository is first brought onto the disk (the moment
+ * it grows) and otherwise at most every 30 seconds, one `statfs` each time.
+ */
+let lastRoomCheck = 0
+function ensureCachedRepo(repo: ResolvedRepo): ResolvedRepo {
+  const cold = !fs.existsSync(path.join(repo.dir, 'HEAD'))
+  const at = Date.now()
+  if (cold || at - lastRoomCheck > 30_000) {
+    lastRoomCheck = at
+    try {
+      const made = ensureCacheRoom({
+        reposDir,
+        keep: path.basename(repo.dir),
+        ...roomOptionsFromEnv(process.env),
+      })
+      if (made.evicted.length > 0 && !process.env.WALGIT_QUIET) {
+        console.error(
+          `walgit: the disk cache was low; removed ${made.evicted.length} idle repositor${made.evicted.length === 1 ? 'y' : 'ies'} (${made.evicted.slice(0, 5).join(', ')}${made.evicted.length > 5 ? ', …' : ''}), they are rebuilt from the log on next use`,
+        )
+      }
+    } catch (err) {
+      // Making room is a courtesy to the next request; this request goes on.
+      if (!process.env.WALGIT_QUIET)
+        console.error(`walgit: cache eviction failed: ${(err as Error).message}`)
+    }
+  }
+  const ensured = ensureBareRepo(repo)
+  touchUsed(ensured.dir)
+  return ensured
+}
 const port = Number(process.env.PORT ?? 8080)
 
 // Comma-separated so one deployment can rotate a credential without a window
@@ -230,31 +274,45 @@ try {
     tokens,
     public: isPublic,
     scopedTokenKeys: process.env.WALGIT_TOKEN_PUBLIC_KEYS,
+    scopedTokenMaxLifetimeSeconds: scopedTokenMaxLifetime(
+      process.env.WALGIT_TOKEN_MAX_LIFETIME_SECONDS,
+    ),
     // A scoped token is refused once its repository's tokens are revoked
     // (`shared/token-revocation.ts`), read from the Index on every request.
-    ...(store ? { tokensValidSince: revocationLookup(store) } : {}),
-    ensureRepo: ensureBareRepo,
+    //
+    // With no store the check cannot be made, and a token that cannot be checked
+    // is refused (503) rather than waved through: the lookup says so.
+    tokensValidSince: store
+      ? revocationLookup(store)
+      : async () => {
+          throw new Error(
+            'no object store is configured here, so token revocation cannot be checked',
+          )
+        },
+    ensureRepo: ensureCachedRepo,
     syncRepo: (repo) => syncRepo(store, repo),
     runBackend: runGitHttpBackend,
     capabilities: caps,
+    compareLimits: compareLimitsFromEnv(process.env),
     // Create, delete and measure one repository for a server holding the admin
     // credential (`src/admin.ts`). Absent without a store, where there is no
     // Index to claim a name in; the handler also withholds the routes from a
     // deployment with no admin credential configured.
-    admin: store
-      ? createAdminOps({
-          store,
-          ensureRepo: ensureBareRepo,
-          syncRepo: (repo) => syncRepo(store, repo),
-          graceMs: configuredDeleteGraceMs(),
-          ...(announceTo
-            ? {
-                announceRevoked: (repoId: string, since: string) =>
-                  announceTokensRevoked(announceTo, repoId, since),
-              }
-            : {}),
-        })
-      : undefined,
+    admin:
+      store && caps.admin
+        ? createAdminOps({
+            store,
+            ensureRepo: ensureCachedRepo,
+            syncRepo: (repo) => syncRepo(store, repo),
+            graceMs: configuredDeleteGraceMs(),
+            ...(announceTo
+              ? {
+                  announceRevoked: (repoId: string, since: string) =>
+                    announceTokensRevoked(announceTo, repoId, since),
+                }
+              : {}),
+          })
+        : undefined,
     // Merge one branch into another on request (`src/merge.ts`,
     // docs/adr/0022). Only where the deployment opted in AND there is a store:
     // the merge is a compare-and-swap on the Index, and the push it makes is
@@ -264,9 +322,10 @@ try {
       store && caps.merge
         ? createMergeOps({
             store,
-            ensureRepo: ensureBareRepo,
+            ensureRepo: ensureCachedRepo,
             syncRepo: (repo) => syncRepo(store, repo),
             signerLists: signerListsEnabled(),
+            recordRequester: flagEnabled(process.env.WALGIT_MERGE_REQUESTED_BY),
           })
         : undefined,
     // Only when there is both a log to sweep and a window to sweep by. An
@@ -317,7 +376,7 @@ try {
           // `ensureBareRepo` creating a directory for whatever name was asked
           // about. It is also the common case: most repositories hold none.
           if (!Object.keys(index.refs).some(isProposalRef)) return []
-          const repo = ensureBareRepo(resolveRepo(reposDir, repoId))
+          const repo = ensureCachedRepo(resolveRepo(reposDir, repoId))
           await syncRepo(store, repo)
           return listProposals(index.refs, index.provenance ?? {}, gitAncestry(repo.dir))
         }
@@ -388,6 +447,15 @@ try {
 // (src/boot-residue.ts). Logged only when it found something, which on a disk
 // that was not restored is never.
 const residue = clearBootResidue(reposDir)
+// What the processes `post-receive` disowns have to say (a webhook given up on,
+// a delivery budget spent, a failed compaction) reaches this process's log,
+// which is the container's: they append to one file and this reads it
+// (`src/detached-log.ts`). Named in the environment the hooks inherit; in the
+// temp directory, so it is no part of the cache and no reason for a snapshot.
+const detachedLog =
+  process.env.WALGIT_DETACHED_LOG ?? path.join(os.tmpdir(), `walgit-detached-${process.pid}.log`)
+process.env.WALGIT_DETACHED_LOG = detachedLog
+forwardDetachedLog(detachedLog)
 // After the residue goes, so clearing it does not read as a change: the stop
 // compares the cache against this marker to decide whether a new snapshot is
 // worth taking (`needsNewSnapshot`, shared/container-snapshot.ts).
@@ -422,4 +490,10 @@ process.on('SIGTERM', () => {
   console.log('walgit: SIGTERM, draining and exiting')
   void server.stop().finally(() => process.exit(0))
 })
+// Said once, at boot, where the configuration lives (`pushCapAdvice`).
+const capAdvice = pushCapAdvice(
+  caps.maxPushBytes,
+  positiveNumber(process.env.WALGIT_EDGE_BODY_LIMIT_BYTES) ?? EDGE_BODY_LIMIT_BYTES,
+)
+if (capAdvice && !process.env.WALGIT_QUIET) console.warn(capAdvice)
 console.log(`walgit smart-HTTP listening on :${port} (repos: ${reposDir})`)

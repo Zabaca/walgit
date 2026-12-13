@@ -294,6 +294,7 @@ test('an unconfigured deployment advertises nothing, and says so in every field'
     web: false,
     scopedTokens: false,
     merge: false,
+    admin: false,
     retentionHours: null,
     claimedRetentionHours: null,
     maxPushBytes: null,
@@ -351,5 +352,25 @@ describe('the claimed window', () => {
         caps({ ...CLAIMABLE, WALGIT_CLAIMED_RETENTION_HOURS: hours }).claimedRetentionHours,
       ).toBeNull()
     }
+  })
+})
+
+describe('the admin routes flag', () => {
+  // The admin credential used to be a token that reads and pushes. These routes
+  // make it one that can delete a repository, so they are opt-in: a deployment
+  // that upgrades without asking must not gain them.
+  test('off unless WALGIT_ADMIN is 1 or true', () => {
+    expect(caps({}).admin).toBe(false)
+    expect(caps({ WALGIT_ADMIN: '' }).admin).toBe(false)
+    expect(caps({ WALGIT_ADMIN: 'yes' }).admin).toBe(false)
+    expect(caps({ WALGIT_ADMIN: '0' }).admin).toBe(false)
+    expect(caps({ WALGIT_ADMIN: '1' }).admin).toBe(true)
+    expect(caps({ WALGIT_ADMIN: 'true' }).admin).toBe(true)
+  })
+
+  test('turning on scoped tokens does not turn on the admin routes', () => {
+    // The flag is independent of every other capability.
+    expect(caps({ WALGIT_TOKEN_PUBLIC_KEYS: 'x' }).admin).toBe(false)
+    expect(caps({ WALGIT_MERGE: '1' }).admin).toBe(false)
   })
 })

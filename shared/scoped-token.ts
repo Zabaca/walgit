@@ -25,7 +25,7 @@
  */
 
 import { constantTimeEquals, presentedCredential } from './credentials'
-import { seedValue } from './policy'
+import { positiveNumber, seedValue } from './policy'
 import {
   BASIC_CHALLENGE,
   BROWSE_PATH,
@@ -50,6 +50,51 @@ export const SCOPED_TOKEN_ALG = 'EdDSA'
  * whose `iat` is up to this far in the future is not yet refused for it.
  */
 export const SCOPED_TOKEN_SKEW_SECONDS = 60
+
+/**
+ * The longest a token may be good for, `exp` minus `iat`, unless the
+ * deployment says otherwise (`WALGIT_TOKEN_MAX_LIFETIME_SECONDS`). A token is
+ * stateless and revocable only by a repository-wide instant, so a lifetime an
+ * issuer can set to the end of time is a credential that cannot be taken back
+ * one at a time; a bound here makes "the issuer's key is the only thing to
+ * protect" mean a bounded exposure rather than an unbounded one. Thirty days
+ * is far longer than a job or a review needs and short enough to bound a leak.
+ */
+export const SCOPED_TOKEN_MAX_LIFETIME_SECONDS = 30 * 24 * 60 * 60
+
+/**
+ * The longest lifetime any configuration can allow: 366 days. Not a setting.
+ * A larger `WALGIT_TOKEN_MAX_LIFETIME_SECONDS` is read as this.
+ *
+ * It exists so that "no token issued before this instant can still be alive"
+ * has an answer that a later change of configuration cannot falsify. The
+ * record a deleted repository leaves of its revoked tokens is kept for this
+ * long and then removed (`pruneRevocationFloors` in `src/delete-repo.ts`);
+ * were the cap unbounded, raising it later could bring back a token whose
+ * record had already been removed.
+ */
+export const SCOPED_TOKEN_LIFETIME_CEILING_SECONDS = 366 * 24 * 60 * 60
+
+/**
+ * The lifetime cap a deployment configured, or the default. Unset, blank,
+ * unparseable and non-positive all read as the default, for the reason
+ * `positiveNumber` gives: zero would refuse every token, and a typo must not
+ * silently become that, nor "no cap at all".
+ */
+export function scopedTokenMaxLifetime(raw: string | undefined): number {
+  return Math.min(
+    positiveNumber(raw) ?? SCOPED_TOKEN_MAX_LIFETIME_SECONDS,
+    SCOPED_TOKEN_LIFETIME_CEILING_SECONDS,
+  )
+}
+
+/** A lifetime in the largest unit that states it exactly. */
+function describeLifetime(seconds: number): string {
+  const day = 24 * 60 * 60
+  if (seconds % day === 0) return seconds === day ? '1 day' : `${seconds / day} days`
+  if (seconds % 3600 === 0) return seconds === 3600 ? '1 hour' : `${seconds / 3600} hours`
+  return `${seconds} seconds`
+}
 
 export type ScopedMode = 'read' | 'write'
 
@@ -202,6 +247,7 @@ export async function verifyScopedToken(
   token: string,
   keysRaw: string,
   nowMs: number = Date.now(),
+  maxLifetimeSeconds: number = SCOPED_TOKEN_MAX_LIFETIME_SECONDS,
 ): Promise<VerifyResult> {
   if (!looksLikeScopedToken(token)) return { ok: false, reason: 'malformed token' }
   const [headerPart, payloadPart, signaturePart] = token.split('.') as [string, string, string]
@@ -253,6 +299,13 @@ export async function verifyScopedToken(
   if (nbf !== undefined && !isTime(nbf))
     return { ok: false, reason: 'token nbf claim is not a time' }
 
+  if (exp - iat > maxLifetimeSeconds) {
+    return {
+      ok: false,
+      reason: `token lifetime (exp - iat) is longer than ${describeLifetime(maxLifetimeSeconds)}`,
+    }
+  }
+
   const now = nowMs / 1000
   if (exp + SCOPED_TOKEN_SKEW_SECONDS <= now) return { ok: false, reason: 'token has expired' }
   if (iat - SCOPED_TOKEN_SKEW_SECONDS > now) {
@@ -290,6 +343,8 @@ export interface ScopedConfig {
    */
   known: readonly string[]
   now?: () => number
+  /** The longest lifetime accepted (`scopedTokenMaxLifetime`); the default when absent. */
+  maxLifetimeSeconds?: number
 }
 
 /** Classify the credential an `Authorization` header presents. */
@@ -310,7 +365,12 @@ export async function scopedAccessOf(
   if (known) return { kind: 'unscoped' }
   let result: VerifyResult
   try {
-    result = await verifyScopedToken(presented, keys, config.now?.() ?? Date.now())
+    result = await verifyScopedToken(
+      presented,
+      keys,
+      config.now?.() ?? Date.now(),
+      config.maxLifetimeSeconds,
+    )
   } catch (error) {
     return { kind: 'misconfigured', reason: (error as Error).message }
   }

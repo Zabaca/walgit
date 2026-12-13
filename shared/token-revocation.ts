@@ -26,7 +26,7 @@
  */
 
 import type { ObjectStore } from './store'
-import { loadIndex, loadIndexIfChanged } from './wal-index'
+import { DELETING_SINCE, loadIndex, loadIndexIfChanged, revocationFloorOf } from './wal-index'
 
 /**
  * Is a token issued at `iat` (seconds) revoked by `since` (an ISO instant)?
@@ -48,6 +48,9 @@ export function tokenRevoked(iat: number, since: string | null | undefined): boo
 
 /** The 401 body for a revoked token. */
 export function revokedMessage(repo: string, since: string): string {
+  if (since === DELETING_SINCE) {
+    return `walgit: the repository "${repo}" is being deleted, so no token for it is accepted\n`
+  }
   return `walgit: this token for "${repo}" was issued before ${since}, when the repository's tokens were revoked — ask its issuer for a new one\n`
 }
 
@@ -76,10 +79,10 @@ export class TokenRevocationReader {
     if (known) {
       const res = await loadIndexIfChanged(store, repo, known.etag)
       if (res === 'current') return known.since
-      return this.remember(repo, res.etag, res.index.tokens_valid_since ?? null)
+      return this.remember(repo, res.etag, revocationFloorOf(res.index))
     }
     const res = await loadIndex(store, repo)
-    return this.remember(repo, res.etag, res.index.tokens_valid_since ?? null)
+    return this.remember(repo, res.etag, revocationFloorOf(res.index))
   }
 
   private remember(repo: string, etag: string | null, since: string | null): string | null {
@@ -123,9 +126,12 @@ export async function revocationOf(
   try {
     since = await reader.validSince(store, claims.repo)
   } catch (error) {
+    // The store's own words (an endpoint, a bucket) are the operator's, not
+    // the token holder's: logged here, and left out of what is answered.
+    console.error(`walgit: could not check token revocation: ${(error as Error).message}`)
     return {
       kind: 'unknown',
-      reason: `walgit: could not check token revocation: ${(error as Error).message}`,
+      reason: 'walgit: token revocation could not be checked; try again in a moment',
     }
   }
   return since !== null && tokenRevoked(claims.iat, since)

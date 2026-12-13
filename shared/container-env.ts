@@ -59,11 +59,18 @@ export const CONTAINER_ENV = [
   'WALGIT_COMPACTION_THRESHOLD',
   'WALGIT_GC_GRACE_MS',
   'WALGIT_DELETE_GRACE_MS',
+  // The disk cache's floor and idle time (`src/cache-evict.ts`). Read in the
+  // container, which owns the disk.
+  'WALGIT_CACHE_MIN_FREE_BYTES',
+  'WALGIT_CACHE_MIN_IDLE_SECONDS',
   'WALGIT_PUBLIC',
   'WALGIT_APPEND_ONLY',
   'WALGIT_RETENTION_HOURS',
   'WALGIT_CLAIMED_RETENTION_HOURS',
   'WALGIT_MAX_PUSH_BYTES',
+  // The request-body limit in front of this deployment, for the boot-time
+  // check of the cap above (`pushCapAdvice`). The container boots, so it asks.
+  'WALGIT_EDGE_BODY_LIMIT_BYTES',
   'WALGIT_MAX_REPO_BYTES',
   // The ref-event stream's two halves. The push path announces from inside the
   // container, so it needs both where to announce (the Worker's own public
@@ -76,6 +83,8 @@ export const CONTAINER_ENV = [
   // is the side that needs the URL and the signing secret.
   'WALGIT_WEBHOOK_URL',
   'WALGIT_WEBHOOK_SECRET',
+  // How long one push's deliveries may take together; read by the announcer.
+  'WALGIT_WEBHOOK_BUDGET_SECONDS',
   // Signed pushes. The seed is what `git-receive-pack` derives its nonce from,
   // and receive-pack runs inside the container — so this is the variable that
   // decides whether the capability is advertised at all (src/push-cert.ts).
@@ -99,6 +108,11 @@ export const CONTAINER_ENV = [
   // Host merges (docs/adr/0022). A plain flag: the merge route and the push it
   // makes are both the container's, so it is the container that must know.
   'WALGIT_MERGE',
+  // Whether a squash merge's commit names who asked for it (src/merge.ts).
+  'WALGIT_MERGE_REQUESTED_BY',
+  // The admin routes (`src/admin.ts`). A plain flag: the routes and the Index
+  // writes they make are the container's, so it is the container that must know.
+  'WALGIT_ADMIN',
   // The web view (`shared/repo-list.ts`). The only variable on this list that
   // nothing inside the container reads: the list is answered at the edge, off
   // the log, precisely so a browse does not wake the container. It is here
@@ -112,6 +126,9 @@ export const CONTAINER_ENV = [
   // container, and the container verifies again on what reaches it, so both
   // halves need the public keys — never a private one; walgit holds none.
   'WALGIT_TOKEN_PUBLIC_KEYS',
+  // The longest lifetime a scoped token may have. Both halves verify, so both
+  // must apply the same cap.
+  'WALGIT_TOKEN_MAX_LIFETIME_SECONDS',
   // Per-source rate limits (src/rate-limit.ts). The verdict is reached in the
   // container's own HTTP handler — the only place that sees both the source the
   // edge attributed the request to and the repository it names — so the numbers
@@ -120,6 +137,10 @@ export const CONTAINER_ENV = [
   'WALGIT_MAX_NEW_REPOS_PER_SOURCE',
   'WALGIT_MAX_PUSHES_PER_SOURCE',
   'WALGIT_MAX_PUSH_BYTES_PER_SOURCE',
+  // How many compares are computed at once (src/compute-gate.ts). Counted in
+  // the container's HTTP handler, where git runs.
+  'WALGIT_MAX_CONCURRENT_COMPARES',
+  'WALGIT_MAX_CONCURRENT_COMPARES_PER_SOURCE',
 ] as const
 
 export type ContainerEnvName = (typeof CONTAINER_ENV)[number]

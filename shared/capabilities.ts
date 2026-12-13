@@ -67,6 +67,7 @@ type CapabilityVar = Extract<
   | 'WALGIT_PRIVATE_REPOS'
   | 'WALGIT_PROPOSALS'
   | 'WALGIT_MERGE'
+  | 'WALGIT_ADMIN'
   | 'WALGIT_WEB'
   | 'WALGIT_TOKEN_PUBLIC_KEYS'
   | 'WALGIT_RATE_WINDOW_SECONDS'
@@ -220,6 +221,15 @@ export type Capabilities = {
    * unless `WALGIT_MERGE` is set, and then the route does not exist.
    */
   merge: boolean
+  /**
+   * The admin HTTP routes (`src/admin.ts`): create, delete, measure and revoke
+   * tokens for a repository, for a server holding the admin credential. Off
+   * unless `WALGIT_ADMIN` is set, and then the routes do not exist: the admin
+   * credential was a read-and-push token before these routes, and a deployment
+   * that never asked for them must not find that holding it now lets its
+   * holder delete a repository.
+   */
+  admin: boolean
   /** A repository is collected this many hours after its last push. */
   retentionHours: number | null
   /**
@@ -336,6 +346,7 @@ export function capabilitiesFrom(
     web: flagEnabled(env.WALGIT_WEB),
     scopedTokens: seedValue(env.WALGIT_TOKEN_PUBLIC_KEYS) !== null,
     merge: flagEnabled(env.WALGIT_MERGE),
+    admin: flagEnabled(env.WALGIT_ADMIN),
     retentionHours,
     claimedRetentionHours:
       namesCanBeClaimed &&

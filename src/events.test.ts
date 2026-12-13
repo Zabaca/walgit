@@ -9,19 +9,25 @@
 import { describe, expect, test } from 'bun:test'
 import { parseTokens } from '../shared/credentials'
 import {
+  admitSocket,
   authorizeAnnounce,
   authorizeSubscribe,
   encode,
   eventsFromChanges,
   handshake,
   MAX_REFS_PER_ENTRY,
+  MAX_SOCKETS_PER_SOURCE,
+  MAX_SOCKETS_TOTAL,
   MAX_WATCH_ENTRIES,
   parseAnnounce,
   parseWatch,
+  socketLimitsFromEnv,
+  socketSourceOf,
   watchCovers,
   watchedRepos,
 } from '../shared/events'
 import { ANNOUNCE_PATH, EVENTS_PATH, ZERO_OID } from '../shared/protocol'
+import { base64UrlEncode, mintScopedToken, scopedAccessOf } from '../shared/scoped-token'
 import { normalizeRepoId } from './repo'
 
 const SHA_A = 'a'.repeat(40)
@@ -465,5 +471,191 @@ describe('merged on a ref event', () => {
     expect(bad(['fix/auth'])).toBe(false)
     expect(bad([''])).toBe(false)
     expect(bad([7])).toBe(false)
+  })
+})
+
+describe('admitSocket', () => {
+  test('admits while neither the total nor the source is full', () => {
+    expect(admitSocket([], 'tenant:a')).toEqual({ ok: true })
+    expect(admitSocket(['tenant:a', 'tenant:b'], 'tenant:a')).toEqual({ ok: true })
+  })
+
+  test('refuses a source at its share, and only that source', () => {
+    const held = Array.from({ length: MAX_SOCKETS_PER_SOURCE }, () => 'tenant:greedy')
+    expect(admitSocket(held, 'tenant:greedy')).toEqual({ ok: false, reason: 'source' })
+    expect(admitSocket(held, 'tenant:someone-else')).toEqual({ ok: true })
+  })
+
+  test('refuses everyone once the deployment is full', () => {
+    const held = Array.from({ length: MAX_SOCKETS_TOTAL }, (_, n) => `tenant:c${n}`)
+    expect(admitSocket(held, 'tenant:new')).toEqual({ ok: false, reason: 'full' })
+  })
+
+  test('both limits are settings, and junk leaves the defaults in force', () => {
+    expect(socketLimitsFromEnv({})).toEqual({ total: 1000, perSource: 25 })
+    expect(
+      socketLimitsFromEnv({
+        WALGIT_MAX_EVENT_SOCKETS: '5000',
+        WALGIT_MAX_EVENT_SOCKETS_PER_SOURCE: '400',
+      }),
+    ).toEqual({ total: 5000, perSource: 400 })
+    for (const bad of ['0', '-3', '2.5', 'lots', '']) {
+      expect(
+        socketLimitsFromEnv({
+          WALGIT_MAX_EVENT_SOCKETS: bad,
+          WALGIT_MAX_EVENT_SOCKETS_PER_SOURCE: bad,
+        }),
+      ).toEqual({ total: 1000, perSource: 25 })
+    }
+  })
+
+  test('a deployment whose subscribers share one secret can raise its share', () => {
+    const held = Array.from({ length: MAX_SOCKETS_PER_SOURCE }, () => 'secret:shared')
+    expect(admitSocket(held, 'secret:shared').ok).toBe(false)
+    expect(admitSocket(held, 'secret:shared', { total: 1000, perSource: 100 }).ok).toBe(true)
+    expect(admitSocket(held, 'secret:other', { total: 25, perSource: 100 })).toEqual({
+      ok: false,
+      reason: 'full',
+    })
+  })
+
+  test('one socket per credential is the normal case: a watch names many repositories', () => {
+    expect(MAX_SOCKETS_PER_SOURCE).toBeGreaterThan(1)
+    expect(MAX_WATCH_ENTRIES).toBeGreaterThan(MAX_SOCKETS_PER_SOURCE)
+  })
+})
+
+describe('socketSourceOf: a socket is counted by who opened it, never by the header it sent', () => {
+  const SECRET = 'deployment-secret-one'
+  const OTHER = 'deployment-secret-two'
+  const tokens = [SECRET, OTHER]
+  const basic = (user: string, password: string) => `Basic ${btoa(`${user}:${password}`)}`
+
+  const issuer = async () => {
+    const pair = (await crypto.subtle.generateKey({ name: 'Ed25519' }, true, [
+      'sign',
+      'verify',
+    ])) as CryptoKeyPair
+    const raw = new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey))
+    return { privateKey: pair.privateKey, keys: base64UrlEncode(raw) }
+  }
+
+  /** The source the Durable Object would name for this upgrade (`worker/events-do.ts`). */
+  const sourceOf = async (authorization: string | null, address: string | null, keys?: string) =>
+    socketSourceOf({
+      authorization,
+      address,
+      tokens,
+      scoped: await scopedAccessOf(authorization, { keys, known: tokens }),
+    })
+
+  /** Open sockets one after another, as the object does, and say how many got in. */
+  const openAll = async (
+    upgrades: { authorization: string | null; address: string | null }[],
+    keys?: string,
+  ) => {
+    const held: string[] = []
+    let refused = 0
+    for (const { authorization, address } of upgrades) {
+      const source = await sourceOf(authorization, address, keys)
+      if (admitSocket(held, source).ok) held.push(source)
+      else refused += 1
+    }
+    return { admitted: held.length, refused }
+  }
+
+  test('one secret under rotating usernames and casings is one source', async () => {
+    const spellings = [
+      `Bearer ${SECRET}`,
+      `bearer ${SECRET}`,
+      `BEARER ${SECRET}`,
+      basic('walgit', SECRET),
+      basic('someone-else', SECRET),
+      basic('', SECRET),
+      `basic ${btoa(`x:${SECRET}`)}`,
+    ]
+    const sources = await Promise.all(spellings.map((header) => sourceOf(header, '198.51.100.7')))
+    expect(new Set(sources).size).toBe(1)
+    expect(sources[0]).toMatch(/^secret:[0-9a-f]{16}$/)
+    // The secret itself is not what is kept.
+    expect(sources[0]).not.toContain(SECRET)
+    // Another secret is another holder, and the address plays no part.
+    expect(await sourceOf(`Bearer ${OTHER}`, '198.51.100.7')).not.toBe(sources[0])
+    expect(await sourceOf(`Bearer ${SECRET}`, '203.0.113.9')).toBe(sources[0]!)
+  })
+
+  test('a holder who varies the username on every socket still stops at its share', async () => {
+    const upgrades = Array.from({ length: MAX_SOCKETS_PER_SOURCE + 10 }, (_, n) => ({
+      authorization: n % 2 === 0 ? basic(`user-${n}`, SECRET) : `bEaReR ${SECRET}`,
+      address: `198.51.100.${n}`,
+    }))
+    expect(await openAll(upgrades)).toEqual({ admitted: MAX_SOCKETS_PER_SOURCE, refused: 10 })
+  })
+
+  test('one tenant minting a fresh scoped token per socket is one source', async () => {
+    const { privateKey, keys } = await issuer()
+    const now = Math.floor(Date.now() / 1000)
+    const tokenFor = (n: number, sub: string | undefined) =>
+      mintScopedToken(privateKey, {
+        // A different repository, mode and issue time each: nothing about the
+        // token repeats but the tenant.
+        repo: `project-${n}`,
+        mode: n % 2 === 0 ? 'read' : 'write',
+        iat: now - n,
+        exp: now + 600 + n,
+        ...(sub === undefined ? {} : { sub }),
+      })
+    const minted = await Promise.all(
+      Array.from({ length: MAX_SOCKETS_PER_SOURCE + 5 }, (_, n) => tokenFor(n, 'tenant-a')),
+    )
+    expect(new Set(minted).size).toBe(minted.length)
+    const upgrades = minted.map((token, n) => ({
+      authorization: n % 2 === 0 ? `Bearer ${token}` : basic(`u${n}`, token),
+      address: `198.51.100.${n}`,
+    }))
+    expect(await openAll(upgrades, keys)).toEqual({
+      admitted: MAX_SOCKETS_PER_SOURCE,
+      refused: 5,
+    })
+    expect(await sourceOf(`Bearer ${minted[0]}`, null, keys)).toBe('tenant:tenant-a')
+    // Another tenant is not held back by the first.
+    expect(await sourceOf(`Bearer ${await tokenFor(1, 'tenant-b')}`, null, keys)).toBe(
+      'tenant:tenant-b',
+    )
+    // A token that names no tenant counts as its repository.
+    expect(await sourceOf(`Bearer ${await tokenFor(3, undefined)}`, null, keys)).toBe(
+      'repository:project-3',
+    )
+  })
+
+  test('on a public host an unverified header is counted by address, whatever it says', async () => {
+    // Nothing here verifies: random bearers, a Basic pair, no header at all.
+    const upgrades = Array.from({ length: MAX_SOCKETS_PER_SOURCE + 8 }, (_, n) => ({
+      authorization:
+        n % 3 === 0 ? null : n % 3 === 1 ? `Bearer random-${n}` : basic(`u${n}`, `p${n}`),
+      address: '203.0.113.50',
+    }))
+    expect(await openAll(upgrades)).toEqual({ admitted: MAX_SOCKETS_PER_SOURCE, refused: 8 })
+    expect(await sourceOf('Bearer anything', '203.0.113.50')).toBe('address:203.0.113.50')
+    // Another address is another source, so one client cannot fill the total
+    // by typing headers, and does not shut a neighbour out.
+    expect(await sourceOf('Bearer anything', '203.0.113.51')).toBe('address:203.0.113.51')
+    // With no address to read, the unverified share one count.
+    expect(await sourceOf('Bearer x', null)).toBe('address:unknown')
+    expect(await sourceOf(null, '  ')).toBe('address:unknown')
+  })
+
+  test('a scoped token that does not verify is not its claimed tenant', async () => {
+    const { keys } = await issuer()
+    const forger = await issuer()
+    const now = Math.floor(Date.now() / 1000)
+    const forged = await mintScopedToken(forger.privateKey, {
+      repo: 'project-1',
+      mode: 'read',
+      iat: now,
+      exp: now + 600,
+      sub: 'tenant-a',
+    })
+    expect(await sourceOf(`Bearer ${forged}`, '203.0.113.60', keys)).toBe('address:203.0.113.60')
   })
 })

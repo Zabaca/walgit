@@ -16,7 +16,7 @@
  * See this repository’s docs/adr/0007-walgit-object-storage-holds-the-log.md.
  */
 
-import { indexKey } from './keys'
+import { indexKey, revocationFloorKey } from './keys'
 import type { ObjectStore } from './store'
 
 export type WalEntryKind = 'push' | 'compaction'
@@ -256,8 +256,94 @@ export interface LoadedIndex {
 
 export async function loadIndex(store: ObjectStore, repoId: string): Promise<LoadedIndex> {
   const found = await store.get(indexKey(repoId))
-  if (!found) return { index: emptyIndex(repoId), etag: null }
+  if (!found) return { index: await absentIndex(store, repoId), etag: null }
   return { index: parseIndex(found.body, repoId), etag: found.etag }
+}
+
+/**
+ * The instant that a repository's scoped tokens must be issued after, or `null`.
+ *
+ * A repository an operator is deleting refuses every scoped token, whenever it
+ * was issued: `DELETING_SINCE` is later than any token's `iat` can be, so the
+ * one comparison every surface already makes (`tokenRevoked`) closes the
+ * repository to scoped credentials the moment it is tombstoned, with no second
+ * code path to keep in agreement. Otherwise it is the admin's
+ * `tokens_valid_since`.
+ *
+ * An expiry mark is not that (`RepoDeletion.by`). It is a question, "is anyone
+ * still using this?", and a push is the answer that lifts it; refusing the
+ * tokens that would make that push would turn every expiry into a deletion
+ * nobody holding a scoped token could stop. So a repository marked by expiry
+ * keeps its tokens until the collection has claimed it (`collecting_at`), from
+ * when no push is accepted anyway.
+ */
+export const DELETING_SINCE = '9999-12-31T23:59:59.999Z'
+
+export function revocationFloorOf(index: WalIndex): string | null {
+  const deletion = index.deletion
+  if (deletion && (deletion.by !== 'expiry' || deletion.collecting_at)) return DELETING_SINCE
+  return index.tokens_valid_since ?? null
+}
+
+/** The later of two ISO instants; either may be absent. */
+export function laterInstant(a: string | null | undefined, b: string | null | undefined): string {
+  if (!a) return b ?? ''
+  if (!b) return a
+  return Date.parse(a) >= Date.parse(b) ? a : b
+}
+
+/**
+ * The floor a deleted repository left behind (`revocationFloorKey`), or `null`.
+ * Unreadable or malformed reads as an error rather than as "no floor": a floor
+ * that could not be read must not become a name whose old tokens work again.
+ */
+export async function readRevocationFloor(
+  store: ObjectStore,
+  repoId: string,
+): Promise<string | null> {
+  const found = await store.get(revocationFloorKey(repoId))
+  if (!found) return null
+  const parsed = JSON.parse(new TextDecoder().decode(found.body)) as { since?: unknown }
+  if (typeof parsed.since !== 'string' || !Number.isFinite(Date.parse(parsed.since))) {
+    throw new Error(`revocation floor for ${repoId} is malformed`)
+  }
+  return parsed.since
+}
+
+/**
+ * Record that no token issued before `since` is good for this name.
+ *
+ * Read, then written, with no compare-and-swap between them, and nothing is
+ * lost by that. The one writer is a collection, and a collection has already
+ * won the compare-and-swap that claims its repository's Index
+ * (`collecting_at`), so two writes for one name are never concurrent: the next
+ * can only come from a later repository of the same name, collected in its
+ * turn. And each write keeps the later of what it found and what it brings, so
+ * a collection that is retried, or one that starts from an older Index, never
+ * moves the floor back.
+ */
+export async function writeRevocationFloor(
+  store: ObjectStore,
+  repoId: string,
+  since: string,
+): Promise<void> {
+  const existing = await readRevocationFloor(store, repoId)
+  const effective = laterInstant(existing, since)
+  await store.put(
+    revocationFloorKey(repoId),
+    new TextEncoder().encode(`${JSON.stringify({ since: effective })}\n`),
+  )
+}
+
+/**
+ * An Index for a name nothing holds: empty, and carrying whatever floor an
+ * earlier repository of that name left, so the new one starts as strict as the
+ * old one ended. One extra read, and only for an absent Index: a name being
+ * asked about before it exists, or being created.
+ */
+async function absentIndex(store: ObjectStore, repoId: string): Promise<WalIndex> {
+  const floor = await readRevocationFloor(store, repoId)
+  return floor === null ? emptyIndex(repoId) : { ...emptyIndex(repoId), tokens_valid_since: floor }
 }
 
 /**
@@ -272,7 +358,7 @@ export async function loadIndexIfChanged(
 ): Promise<LoadedIndex | 'current'> {
   const res = await store.getIfNoneMatch(indexKey(repoId), knownEtag)
   if (res.status === 'not-modified') return 'current'
-  if (res.status === 'absent') return { index: emptyIndex(repoId), etag: null }
+  if (res.status === 'absent') return { index: await absentIndex(store, repoId), etag: null }
   return { index: parseIndex(res.body, repoId), etag: res.etag }
 }
 

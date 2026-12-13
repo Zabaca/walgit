@@ -29,6 +29,7 @@
  */
 
 import { eventsFromChanges } from './events'
+import { positiveNumber } from './policy'
 import { ZERO_OID } from './protocol'
 import { ulid } from './ulid'
 
@@ -37,6 +38,12 @@ export interface WebhookConfig {
   url: string
   /** The HMAC key (`WALGIT_WEBHOOK_SECRET`). Never logged, never sent. */
   secret: string
+  /**
+   * The most time one push's deliveries may take together
+   * (`WALGIT_WEBHOOK_BUDGET_SECONDS`), in ms. `WEBHOOK_TOTAL_BUDGET_MS` when
+   * absent.
+   */
+  budgetMs?: number
 }
 
 /** What one POST carries. Field names are the ref-event stream's, plus `oldSha`. */
@@ -49,6 +56,12 @@ export interface WebhookEvent {
   oldSha: string | null
   /** Where it is now. `null` when the push deleted it — as on the stream. */
   sha: string | null
+  /**
+   * One id shared by every event of the same push (a ULID). Events are
+   * delivered concurrently and retried independently, so within a push they
+   * arrive in no particular order; this is how a receiver groups them.
+   */
+  push: string
   /** The Proposals this move merged (docs/adr/0018); absent when none, as on the stream. */
   merged?: string[]
   /** When the ref moved, ISO 8601. */
@@ -81,6 +94,15 @@ export const WEBHOOK_TIMEOUT_MS = 5_000
 export const WEBHOOK_CONCURRENCY = 4
 
 /**
+ * The most time one push's deliveries may take together, retries included: five
+ * minutes. Without it, a push of a thousand refs meeting a dead receiver would
+ * keep a detached process alive for as long as it took to give up on each of
+ * them in turn; past the budget the events not yet attempted are dropped, each
+ * with its line in the log, exactly as an event whose attempts ran out is.
+ */
+export const WEBHOOK_TOTAL_BUDGET_MS = 5 * 60_000
+
+/**
  * The webhook's configuration, or null when this deployment has none.
  *
  * Both halves, as with the stream: an unsigned webhook is one a receiver cannot
@@ -94,7 +116,8 @@ export function webhookConfigFromEnv(
   // Blank reads as unset, but a real secret is the HMAC key VERBATIM: the
   // receiver holds its own copy, and one trimmed here would never verify there.
   if (!url || !secret.trim()) return null
-  return { url, secret }
+  const budgetSeconds = positiveNumber(env.WALGIT_WEBHOOK_BUDGET_SECONDS)
+  return { url, secret, ...(budgetSeconds === null ? {} : { budgetMs: budgetSeconds * 1000 }) }
 }
 
 /**
@@ -109,11 +132,13 @@ export function webhookEventsFromChanges(
 ): WebhookEvent[] {
   const before = new Map(changes.map((change) => [change.ref, change.oldOid]))
   const timestamp = new Date(now).toISOString()
+  const push = ulid(now)
   return eventsFromChanges(repo, changes, merged).map((event) => {
     const old = before.get(event.ref)
     return {
       id: ulid(now),
       repo: event.repo,
+      push,
       ref: event.ref,
       oldSha: !old || old === ZERO_OID ? null : old,
       sha: event.sha,
@@ -193,6 +218,10 @@ export interface DeliverOptions {
   backoffMs?: number
   timeoutMs?: number
   log?: (line: string) => void
+  /** An absolute time (`now()` units) after which no further attempt starts. */
+  deadline?: number
+  /** The whole push's budget; the configuration's, then `WEBHOOK_TOTAL_BUDGET_MS`, unless set. */
+  totalBudgetMs?: number
 }
 
 /**
@@ -206,11 +235,20 @@ export async function deliverWebhooks(
   concurrency: number = WEBHOOK_CONCURRENCY,
 ): Promise<void> {
   let next = 0
+  const now = options.now ?? Date.now
+  const log = options.log ?? ((line: string) => console.error(line))
+  const deadline =
+    options.deadline ??
+    now() + (options.totalBudgetMs ?? config.budgetMs ?? WEBHOOK_TOTAL_BUDGET_MS)
   const lane = async () => {
     while (next < events.length) {
       const event = events[next]!
       next += 1
-      await deliverWebhook(config, event, options)
+      if (now() > deadline) {
+        log(`walgit: webhook ${event.id} dropped; the push's delivery budget was spent`)
+        continue
+      }
+      await deliverWebhook(config, event, { ...options, deadline })
     }
   }
   await Promise.all(Array.from({ length: Math.min(concurrency, events.length) }, lane))
@@ -275,7 +313,14 @@ export async function deliverWebhook(
     // Jittered, so the events of one large push that all met the same outage
     // do not all come back at the same instant.
     const base = backoffMs * 2 ** (attempt - 1)
-    await sleep(Math.round(base * (0.75 + Math.random() * 0.5)))
+    const wait = Math.round(base * (0.75 + Math.random() * 0.5))
+    // Judged against where the wait would END: an attempt that would only
+    // start after the budget is one the budget exists to prevent.
+    if (options.deadline !== undefined && now() + wait > options.deadline) {
+      log(`walgit: webhook ${event.id} ${outcome}; giving up, the push's delivery budget is spent`)
+      return false
+    }
+    await sleep(wait)
   }
   return false
 }

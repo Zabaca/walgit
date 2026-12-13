@@ -260,7 +260,8 @@ export function resolveRef(refs: Record<string, string>, requested: string): str
   if (requested === '') return null
   if (OID.test(requested)) return requested
   for (const candidate of [requested, `refs/heads/${requested}`, `refs/tags/${requested}`]) {
-    if (refs[candidate] !== undefined) return candidate
+    // Own keys only: `constructor` and `__proto__` are not refs.
+    if (Object.hasOwn(refs, candidate) && refs[candidate] !== undefined) return candidate
   }
   return null
 }

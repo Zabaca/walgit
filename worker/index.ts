@@ -39,6 +39,7 @@ import {
   scopeTargetOf,
   scopedAccessOf,
   scopedEdgeAnswer,
+  scopedTokenMaxLifetime,
 } from '../shared/scoped-token'
 import { authorizeAnnounce, authorizeSubscribe } from '../shared/events'
 import { renderLanding, wantsLanding } from '../shared/landing'
@@ -125,6 +126,9 @@ export interface Env extends ContainerBindings {
   WALGIT_COMPACTION_THRESHOLD?: string
   WALGIT_GC_GRACE_MS?: string
   WALGIT_DELETE_GRACE_MS?: string
+  /** Free disk to keep (bytes, default 1 GiB) and how long a repository must be idle to be evicted (seconds, default 600). */
+  WALGIT_CACHE_MIN_FREE_BYTES?: string
+  WALGIT_CACHE_MIN_IDLE_SECONDS?: string
   /**
    * The policy the documents state and the push path enforces. Read ONLY
    * through `capabilitiesFrom` (`shared/capabilities.ts`) — a second read here
@@ -141,6 +145,12 @@ export interface Env extends ContainerBindings {
   WALGIT_RETENTION_HOURS?: string
   WALGIT_CLAIMED_RETENTION_HOURS?: string
   WALGIT_MAX_PUSH_BYTES?: string
+  /**
+   * The request-body limit in front of this deployment, in bytes (default
+   * 100000000, Cloudflare's on Free and Pro). Only forwarded: the container
+   * warns at boot when the cap above is unset or too close to it.
+   */
+  WALGIT_EDGE_BODY_LIMIT_BYTES?: string
   WALGIT_MAX_REPO_BYTES?: string
   /**
    * What one source may spend in a window (src/rate-limit.ts). All off unless
@@ -152,6 +162,12 @@ export interface Env extends ContainerBindings {
   WALGIT_MAX_NEW_REPOS_PER_SOURCE?: string
   WALGIT_MAX_PUSHES_PER_SOURCE?: string
   WALGIT_MAX_PUSH_BYTES_PER_SOURCE?: string
+  /**
+   * How many compares may be computed at once, in all (default 4) and for one
+   * tenant or address (default 2). Only forwarded: git runs in the container.
+   */
+  WALGIT_MAX_CONCURRENT_COMPARES?: string
+  WALGIT_MAX_CONCURRENT_COMPARES_PER_SOURCE?: string
   /**
    * Where request-level telemetry goes — the half of observability the log
    * cannot produce (shared/telemetry.ts). Optional: a deployment without the
@@ -178,6 +194,8 @@ export interface Env extends ContainerBindings {
    */
   WALGIT_WEBHOOK_URL?: string
   WALGIT_WEBHOOK_SECRET?: string
+  /** How long one push's webhook deliveries may take together, in seconds (default 300). Only forwarded. */
+  WALGIT_WEBHOOK_BUDGET_SECONDS?: string
   /**
    * The nonce seed that makes signed pushes possible (src/push-cert.ts). Unset
    * is the default and means the container never advertises the capability, so
@@ -240,12 +258,36 @@ export interface Env extends ContainerBindings {
    */
   WALGIT_TOKEN_PUBLIC_KEYS?: string
   /**
+   * The longest a scoped token may be good for, `exp` minus `iat`, in seconds.
+   * Default 2592000 (30 days). Judged here and again in the container, so it
+   * is forwarded.
+   */
+  WALGIT_TOKEN_MAX_LIFETIME_SECONDS?: string
+  /**
    * `1` to let the host merge a branch on request — fast-forward or squash, as
    * a compare-and-swap (`src/merge.ts`, docs/adr/0022). Off unless set, and
    * then `POST /_walgit/merge` does not exist. Only forwarded: the route and the
    * push it makes are the container's.
    */
   WALGIT_MERGE?: string
+  /**
+   * `1` writes who asked for a squash merge (the token's `sub`) into its
+   * commit as a `Requested-by` trailer. Off by default: a commit message is
+   * permanent and as public as its repository. Forwarded to the container.
+   */
+  WALGIT_MERGE_REQUESTED_BY?: string
+  /**
+   * The admin routes (`src/admin.ts`): create, delete, usage and token
+   * revocation for a server holding the admin credential. Off unless set, and
+   * then they do not exist. Only forwarded: the routes are the container's.
+   */
+  WALGIT_ADMIN?: string
+  /**
+   * How many event sockets the deployment holds, in all (default 1000) and
+   * for one source (default 25). Edge-only: read by the events object.
+   */
+  WALGIT_MAX_EVENT_SOCKETS?: string
+  WALGIT_MAX_EVENT_SOCKETS_PER_SOURCE?: string
   WALGIT_EVENTS: DurableObjectNamespace<WalgitEvents>
 }
 
@@ -431,6 +473,7 @@ export default {
         ...parseTokens(env.WALGIT_HTTP_TOKENS),
         ...(env.WALGIT_EVENTS_TOKEN ? [env.WALGIT_EVENTS_TOKEN] : []),
       ],
+      maxLifetimeSeconds: scopedTokenMaxLifetime(env.WALGIT_TOKEN_MAX_LIFETIME_SECONDS),
     })
     const scoped: ScopedClaims | null = access.kind === 'scoped' ? access.claims : null
     const scopedRefusal = scopedEdgeAnswer(

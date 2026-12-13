@@ -25,7 +25,7 @@
  * the deployment, not here.
  */
 
-import { deleteRepo, type DeleteResult } from './delete-repo'
+import { deleteRepo, pruneRevocationFloors, type DeleteResult } from './delete-repo'
 import { capabilitiesFrom } from '../shared/capabilities'
 import type { ObjectStore } from '../shared/store'
 import { listRepoIds } from '../shared/keys'
@@ -307,6 +307,8 @@ export async function expireRepos(
         'collect',
       graceMs: opts.graceMs,
       dir: opts.reposDir ? `${opts.reposDir}/${repoId}.git` : undefined,
+      // Once for the run, below, and not once per repository collected.
+      pruneFloors: false,
     })
     // A push between the decision and the write: kept, and reported as kept.
     if (deletion.status === 'superseded') {
@@ -315,6 +317,14 @@ export async function expireRepos(
       continue
     }
     result.collected.push({ repoId, decision, deletion })
+  }
+
+  // The floors the collections above (and every earlier run's) left behind are
+  // needed only for as long as a token can live; the old ones go here.
+  if (!dryRun) {
+    await pruneRevocationFloors(store, { now: now(), maxReads: 200 }).catch((err) => {
+      console.warn(`walgit: revocation floors not pruned: ${(err as Error).message}`)
+    })
   }
 
   return result

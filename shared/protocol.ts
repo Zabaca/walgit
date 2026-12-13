@@ -436,6 +436,15 @@ export const SIGNERS_REF = 'refs/walgit/signers'
 // ── Refusals ────────────────────────────────────────────────────────────────
 
 /**
+ * What a hook prints when IT failed rather than a rule refusing the push: the
+ * store was unreachable, a disk was full, a bug. Distinct from a refusal's
+ * `walgit: …` line because the two are told apart by callers that must not
+ * read an outage as a verdict, `src/merge.ts` answers a refusal 422, which a
+ * client does not retry, and a fault 503, which it should.
+ */
+export const HOOK_FAULT_PREFIX = 'walgit: internal error: '
+
+/**
  * Every refusal walgit distinguishes. Aligned with the messages it emits.
  *
  * Counted by kind, never as an aggregate error rate, because the kinds mean

@@ -52,6 +52,7 @@ import {
   SMART_HTTP,
   type ContainerRejectKind,
 } from '../shared/protocol'
+import { createComputeGate, DEFAULT_COMPARE_LIMITS, type ComputeGateLimits } from './compute-gate'
 import { MAX_MERGE_BODY_BYTES, parseMergeRequest, type MergeOps, type MergeResult } from './merge'
 import { MAX_SEED_BYTES, parseRevoke, parseSeed, type AdminOps } from './admin'
 import { revokedMessage, tokenRevoked } from '../shared/token-revocation'
@@ -122,6 +123,11 @@ export type HttpHandlerDeps = {
    * direction for a document about what is offered.
    */
   capabilities?: Capabilities
+  /**
+   * How many compares may be computed at once, in all and for one source
+   * (`src/compute-gate.ts`). Optional: a handler given none uses the defaults.
+   */
+  compareLimits?: ComputeGateLimits
   /**
    * Run one expiry sweep. Optional: an instance that is not given one simply
    * does not answer the endpoint, which is what a deployment with no timer in
@@ -215,6 +221,11 @@ export type HttpHandlerDeps = {
    * credential is judged exactly as before.
    */
   scopedTokenKeys?: string
+  /**
+   * The longest scoped-token lifetime accepted, in seconds
+   * (`WALGIT_TOKEN_MAX_LIFETIME_SECONDS`). Absent means the default, 30 days.
+   */
+  scopedTokenMaxLifetimeSeconds?: number
   /** The clock scoped tokens are checked against; injectable for tests. */
   tokenNow?: () => number
   /**
@@ -346,7 +357,7 @@ export type BrowseReads = {
     repo: ResolvedRepo,
     base: string,
     head: string,
-    limits: { maxFiles: number; maxDiffBytes: number; timeoutMs: number },
+    limits: { maxFiles: number; maxDiffBytes: number; timeoutMs: number; signal?: AbortSignal },
   ) => Promise<
     (Comparison & { peeled: { base: string; head: string } }) | 'unrelated' | 'too-large' | null
   >
@@ -398,6 +409,20 @@ const UNAUTHORIZED = () =>
   })
 
 const NOT_FOUND = () => reject(404, 'not-found', 'not found\n')
+
+/**
+ * A 503's body: what the caller can act on, with the detail kept for the log.
+ *
+ * The message of whatever threw is the object store's or the filesystem's
+ * (an endpoint, a bucket, a path), and a tenant asking for its own repository
+ * has no use for any of them. The operator reads them here.
+ */
+function fault(context: string, err: unknown): string {
+  if (!process.env.WALGIT_QUIET) {
+    console.error(`walgit: ${context}: ${(err as Error)?.message ?? String(err)}`)
+  }
+  return `walgit: ${context}; try again in a moment\n`
+}
 
 /**
  * A JSON answer, with the newline every other body here ends in.
@@ -568,6 +593,9 @@ function createRouter(deps: HttpHandlerDeps): (req: Request) => Promise<Response
    */
   const rateLimits = rateLimitsOf(deps.capabilities ?? ADVERTISES_NOTHING)
   const limiter = rateLimitsEnforced(rateLimits) ? createSourceLimiter(rateLimits, deps.now) : null
+  // Held here for the same reason as the limiter: a gate built per request would
+  // count one request and refuse nobody.
+  const compareGate = createComputeGate(deps.compareLimits ?? DEFAULT_COMPARE_LIMITS)
 
   /**
    * Does this push bring a name into existence?
@@ -639,7 +667,12 @@ function createRouter(deps: HttpHandlerDeps): (req: Request) => Promise<Response
    * reading it — the defect `src/empty-read.ts` exists to prevent on the git
    * path, arriving by a different door.
    */
-  async function browse(reads: BrowseReads, request: Request, url: URL): Promise<Response> {
+  async function browse(
+    reads: BrowseReads,
+    request: Request,
+    url: URL,
+    claims: ScopedClaims | null,
+  ): Promise<Response> {
     let resolved: ResolvedRepo
     try {
       resolved = resolveRepo(deps.reposDir, url.searchParams.get('repo') ?? '')
@@ -671,7 +704,7 @@ function createRouter(deps: HttpHandlerDeps): (req: Request) => Promise<Response
       // is: a repository reported as holding no refs, read out of an Index we
       // could not reach, is a wrong answer a reader cannot tell from a right
       // one.
-      return reject(503, 'unavailable', `walgit: ${(err as Error).message}\n`)
+      return reject(503, 'unavailable', fault('the repository index could not be read', err))
     }
     // No Index is a name nobody has pushed to. 404, and nothing created.
     if (!index) return NOT_FOUND()
@@ -690,7 +723,7 @@ function createRouter(deps: HttpHandlerDeps): (req: Request) => Promise<Response
 
     const op = url.searchParams.get('op')
     if (op === 'refs') return json(common)
-    if (op === 'compare') return compare(reads, request, url, resolved, index.refs, common)
+    if (op === 'compare') return compare(reads, request, url, resolved, index.refs, common, claims)
     if (op !== 'tree' && op !== 'blob' && op !== 'raw' && op !== 'log') return NOT_FOUND()
 
     // The history cursor, checked before anything else this request would do.
@@ -747,7 +780,11 @@ function createRouter(deps: HttpHandlerDeps): (req: Request) => Promise<Response
         // Serving a tree from a Cache we could not verify against the log would
         // show a directory that may already have been superseded. Refuse, as
         // the git path does.
-        return reject(503, 'unavailable', `walgit: ${(err as Error).message}\n`)
+        return reject(
+          503,
+          'unavailable',
+          fault('the repository could not be checked against the log', err),
+        )
       }
     }
 
@@ -849,6 +886,7 @@ function createRouter(deps: HttpHandlerDeps): (req: Request) => Promise<Response
     resolved: ResolvedRepo,
     refs: Record<string, string>,
     common: Record<string, unknown>,
+    claims: ScopedClaims | null,
   ): Promise<Response> {
     if (!reads.compare) return NOT_FOUND()
     const baseName = url.searchParams.get('base') ?? ''
@@ -864,20 +902,53 @@ function createRouter(deps: HttpHandlerDeps): (req: Request) => Promise<Response
     const baseOid = refs[base] ?? base
     const headOid = refs[head] ?? head
 
-    const repo = deps.ensureRepo(resolved)
-    if (deps.syncRepo) {
-      try {
-        await deps.syncRepo(repo)
-      } catch (err) {
-        return reject(503, 'unavailable', `walgit: ${(err as Error).message}\n`)
-      }
+    // A slot, before the Cache is touched: rematerialising a repository from the
+    // log is as much of this request's cost as the diff. Refused rather than
+    // queued, a queue here is held connections, and spoken as a 429 the
+    // client can retry, with the same sentence for the total and the share.
+    const source = rateSourceOf(request, claims)
+    const release = compareGate.enter(
+      source === null
+        ? null
+        : source.per === 'tenant'
+          ? `tenant:${source.sub}`
+          : `address:${source.address}`,
+    )
+    if (release === null) {
+      return reject(
+        429,
+        'unavailable',
+        'walgit: too many comparisons are being computed right now; retry in a moment\n',
+        { 'retry-after': '2' },
+      )
     }
 
-    const result = await reads.compare(repo, baseOid, headOid, {
-      maxFiles: COMPARE_MAX_FILES,
-      maxDiffBytes: COMPARE_MAX_DIFF_BYTES,
-      timeoutMs: COMPARE_TIMEOUT_MS,
-    })
+    let result: Awaited<ReturnType<NonNullable<BrowseReads['compare']>>>
+    try {
+      const repo = deps.ensureRepo(resolved)
+      if (deps.syncRepo) {
+        try {
+          await deps.syncRepo(repo)
+        } catch (err) {
+          return reject(
+            503,
+            'unavailable',
+            fault('the repository could not be checked against the log', err),
+          )
+        }
+      }
+
+      result = await reads.compare(repo, baseOid, headOid, {
+        maxFiles: COMPARE_MAX_FILES,
+        maxDiffBytes: COMPARE_MAX_DIFF_BYTES,
+        timeoutMs: COMPARE_TIMEOUT_MS,
+        // A client that disconnects stops git and frees its slot at once,
+        // instead of holding both for the rest of the budget.
+        signal: request.signal,
+      })
+    } finally {
+      release()
+    }
     // An oid the Cache does not hold: absent, as an unknown ref is.
     if (result === null) return NOT_FOUND()
     // Refused rather than answered partially: past the deadline there is no
@@ -934,6 +1005,33 @@ function createRouter(deps: HttpHandlerDeps): (req: Request) => Promise<Response
     name: string,
     suffix: string | undefined,
   ): Promise<Response> {
+    // Not a browser's business. The admin 401 offers Basic, so a browser that
+    // was once given the credential would attach it to a form posted from any
+    // site; a server-to-server caller sends no `Origin` and no `Sec-Fetch-Site`,
+    // so refusing both costs it nothing and closes that door.
+    if (request.headers.has('origin') || request.headers.get('sec-fetch-site') === 'cross-site') {
+      return reject(403, 'unauthorized', 'walgit: the admin routes are not for browsers\n')
+    }
+    // A body, when there is one, is JSON, and JSON is what a cross-origin form
+    // cannot send without a preflight this server does not answer.
+    if (request.method === 'POST') {
+      const type = (request.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase()
+      const hasBody =
+        Number(request.headers.get('content-length') ?? '0') > 0 || request.body !== null
+      if (hasBody && type !== 'application/json') {
+        return reject(415, 'invalid', 'walgit: an admin request with a body is application/json\n')
+      }
+    }
+    // The canonical id only, as a token claim is: `foo.git` is `foo` to a git
+    // client and would be `foo` here too, so a delete of "foo.git" would delete
+    // "foo" and a create of "foo.git.git" would make a name nothing can address.
+    if (name.endsWith('.git')) {
+      return reject(
+        400,
+        'invalid',
+        `walgit: ${JSON.stringify(name)} ends in .git; name the repository without it\n`,
+      )
+    }
     let resolved: ResolvedRepo
     try {
       resolved = resolveRepo(deps.reposDir, name)
@@ -1007,7 +1105,7 @@ function createRouter(deps: HttpHandlerDeps): (req: Request) => Promise<Response
     } catch (err) {
       // The store, most often. Refused rather than thrown past the router, so
       // the answer carries the `served` stamp and a reason.
-      return reject(503, 'unavailable', `walgit: ${(err as Error).message}\n`)
+      return reject(503, 'unavailable', fault('the admin request could not be completed', err))
     }
   }
 
@@ -1054,11 +1152,13 @@ function createRouter(deps: HttpHandlerDeps): (req: Request) => Promise<Response
 
     let result: MergeResult
     try {
-      result = await ops.merge(resolved, parsed.request)
+      result = await ops.merge(resolved, parsed.request, {
+        requestedBy: claims ? (claims.sub ?? `token for ${claims.repo}`) : 'admin credential',
+      })
     } catch (err) {
       // The store or the Cache. Nothing moved: every way a merge moves a ref
       // is a push that succeeded, and a push that succeeded returns.
-      return mergeError(503, 'unavailable', `walgit: ${(err as Error).message}`)
+      return mergeError(503, 'unavailable', fault('the merge could not be completed', err).trim())
     }
     return mergeAnswer(result)
   }
@@ -1187,6 +1287,7 @@ function createRouter(deps: HttpHandlerDeps): (req: Request) => Promise<Response
       keys: deps.scopedTokenKeys,
       known: [...deps.tokens, ...(priv?.announceSecret ? [priv.announceSecret] : [])],
       now: deps.tokenNow,
+      maxLifetimeSeconds: deps.scopedTokenMaxLifetimeSeconds,
     })
     if (scoped.kind === 'invalid') {
       return reject(401, 'unauthorized', `walgit: ${scoped.reason}\n`, {
@@ -1201,11 +1302,15 @@ function createRouter(deps: HttpHandlerDeps): (req: Request) => Promise<Response
     // token has already been refused 403 above (the path is none of its
     // repository's surfaces), and the admin credential is demanded even on a
     // public deployment, whose gate below admits everyone. With no admin
-    // credential configured the routes do not exist — a public instance has
-    // nobody who could call them — and a 404 says exactly that.
+    // credential configured the routes do not exist (a public instance has
+    // nobody who could call them) and a 404 says exactly that. Nor do they
+    // exist unless the deployment asked for them (`WALGIT_ADMIN`): the check
+    // is here as well as where the ops are wired, as the merge route's is, so
+    // a handler handed the ops by mistake still does not serve them.
     const adminRoute = ADMIN_REPOS_HTTP.exec(url.pathname)
     if (adminRoute && scoped.kind !== 'scoped') {
-      if (!deps.admin || deps.tokens.length === 0) return NOT_FOUND()
+      const offered = (deps.capabilities ?? ADVERTISES_NOTHING).admin
+      if (!offered || !deps.admin || deps.tokens.length === 0) return NOT_FOUND()
       if (!authorizedBy(request.headers.get('authorization'), deps.tokens)) return UNAUTHORIZED()
       return administer(deps.admin, request, adminRoute[1]!, adminRoute[2])
     }
@@ -1230,11 +1335,7 @@ function createRouter(deps: HttpHandlerDeps): (req: Request) => Promise<Response
         try {
           since = await deps.tokensValidSince(scoped.claims.repo)
         } catch (err) {
-          return reject(
-            503,
-            'unavailable',
-            `walgit: could not check token revocation: ${(err as Error).message}\n`,
-          )
+          return reject(503, 'unavailable', fault('token revocation could not be checked', err))
         }
         if (since !== null && tokenRevoked(scoped.claims.iat, since)) {
           return reject(401, 'unauthorized', revokedMessage(scoped.claims.repo, since), {
@@ -1299,7 +1400,7 @@ function createRouter(deps: HttpHandlerDeps): (req: Request) => Promise<Response
     if (url.pathname === BROWSE_PATH) {
       const offered = (deps.capabilities ?? ADVERTISES_NOTHING).web
       if (!offered || !deps.browse || request.method !== 'GET') return NOT_FOUND()
-      return browse(deps.browse, request, url)
+      return browse(deps.browse, request, url, scoped.kind === 'scoped' ? scoped.claims : null)
     }
 
     // A merge the host performs (docs/adr/0022). Below the credential gate, so
@@ -1357,7 +1458,7 @@ function createRouter(deps: HttpHandlerDeps): (req: Request) => Promise<Response
         // ordinary answer, but "this repository has no Proposals" read out of an
         // Index we could not reach is a wrong answer a client cannot tell from a
         // right one — and one an agent would act on by pushing a duplicate.
-        return reject(503, 'unavailable', `walgit: ${(err as Error).message}\n`)
+        return reject(503, 'unavailable', fault('the repository could not be read', err))
       }
       return new Response(`${JSON.stringify({ repo: repoId, proposals })}\n`, {
         headers: {
@@ -1506,7 +1607,7 @@ function createRouter(deps: HttpHandlerDeps): (req: Request) => Promise<Response
         // Serving a repo we could not verify against the log would hand out
         // refs that may already have been superseded, which for a fetch is
         // indistinguishable from data loss. Refuse instead.
-        return reject(503, 'unavailable', `walgit: ${(err as Error).message}\n`)
+        return reject(503, 'unavailable', fault('the repository could not be read', err))
       }
     }
 

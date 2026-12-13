@@ -173,6 +173,30 @@ describe('createHttpHandler', () => {
     expect(unavailable.status).toBe(503)
     expect(unavailable.headers.get(REJECT_HEADER)).toBe('unavailable')
   })
+
+  test('a 503 says what the caller can act on and nothing of what failed inside', async () => {
+    // What throws is the object store's or the filesystem's: an endpoint, a
+    // bucket, a path. A tenant asking for its own repository gets none of it.
+    const res = await createHttpHandler({
+      reposDir: '/srv/repos',
+      tokens: ['s3cret'],
+      ensureRepo: (repo) => repo,
+      syncRepo: async () => {
+        throw new Error('GET https://account.r2.example/tenants-bucket/repos/alpha/index.json: 500')
+      },
+      runBackend: async () => new Response('backend ran'),
+    })(
+      new Request('https://walgit.test/alpha.git/git-upload-pack', {
+        method: 'POST',
+        headers: { authorization: 'Bearer s3cret' },
+      }),
+    )
+    expect(res.status).toBe(503)
+    const body = await res.text()
+    expect(body).toContain('try again')
+    expect(body).not.toContain('r2.example')
+    expect(body).not.toContain('tenants-bucket')
+  })
 })
 
 describe('public mode', () => {

@@ -7,6 +7,8 @@
  */
 
 import { describe, expect, test } from 'bun:test'
+import * as fs from 'node:fs'
+import * as path from 'node:path'
 
 import {
   CONTAINER_ENV,
@@ -283,5 +285,63 @@ describe('bootFingerprint — the image is part of what a container was booted f
 
     expect(await reconcileContainerEnv(target.port, bootFingerprint(policy, v2))).toBe('replaced')
     expect(target.transcript).toEqual(['read', 'destroy', `write:${bootFingerprint(policy, v2)}`])
+  })
+})
+
+describe('every setting the container reads is one the Worker forwards', () => {
+  // The seam fails silently: a variable configured on the Worker that never
+  // crosses it is a feature that is advertised and never fires. So the ones
+  // most easily forgotten are named, and the container's sources are read for
+  // any other.
+  test('the webhook, merge, admin, cache, compare and scoped-token settings cross it', () => {
+    const names = [
+      'WALGIT_WEBHOOK_URL',
+      'WALGIT_WEBHOOK_SECRET',
+      'WALGIT_WEBHOOK_BUDGET_SECONDS',
+      'WALGIT_MERGE',
+      'WALGIT_MERGE_REQUESTED_BY',
+      'WALGIT_ADMIN',
+      'WALGIT_CACHE_MIN_FREE_BYTES',
+      'WALGIT_CACHE_MIN_IDLE_SECONDS',
+      'WALGIT_MAX_CONCURRENT_COMPARES',
+      'WALGIT_MAX_CONCURRENT_COMPARES_PER_SOURCE',
+      'WALGIT_TOKEN_PUBLIC_KEYS',
+      'WALGIT_TOKEN_MAX_LIFETIME_SECONDS',
+      'WALGIT_EDGE_BODY_LIMIT_BYTES',
+    ]
+    const env = Object.fromEntries(names.map((name) => [name, 'x'])) as Record<string, string>
+    expect(Object.keys(containerEnv(env)).toSorted()).toEqual(names.toSorted())
+  })
+
+  test('no WALGIT_ variable the container source reads is missing from the list, unless it is declared container-local', () => {
+    // Read where they are read: `process.env.WALGIT_X` and `env.WALGIT_X` in the
+    // container's own sources. Anything not forwarded must be one the container
+    // sets or owns itself, named here with the reason.
+    const LOCAL: Record<string, string> = {
+      WALGIT_REPOS_DIR: 'where the container keeps its Cache; set by the image',
+      WALGIT_STORE_DIR: 'a local FileStore for development and tests',
+      WALGIT_QUIET: 'silences logging in tests',
+      WALGIT_DETACHED_LOG:
+        'the file detached children log to; the server names it at boot (src/detached-log.ts)',
+      WALGIT_E2E_VERBOSE: 'e2e harness only',
+      WALGIT_REPO_ID: 'handed from the HTTP handler to the hooks git spawns, per request',
+      WALGIT_FAULT: 'fault injection in the crash-recovery tests',
+      WALGIT_STALL_MS: 'a deliberate stall in the crash-recovery tests',
+    }
+    const dir = path.resolve(import.meta.dir)
+    const read = new Map<string, string>()
+    for (const file of fs.readdirSync(dir)) {
+      if (!file.endsWith('.ts') || file.endsWith('.test.ts') || file.endsWith('.bench.ts')) continue
+      if (file === 'cli.ts') continue // the operator CLI runs on the operator's machine
+      const source = fs.readFileSync(path.join(dir, file), 'utf8')
+      for (const match of source.matchAll(/\benv\.(WALGIT_[A-Z0-9_]+)/g)) {
+        read.set(match[1]!, file)
+      }
+    }
+    const forwarded = new Set<string>(CONTAINER_ENV)
+    const missing = [...read.entries()]
+      .filter(([name]) => !forwarded.has(name) && !(name in LOCAL))
+      .map(([name, file]) => `${name} (read in ${file})`)
+    expect(missing).toEqual([])
   })
 })

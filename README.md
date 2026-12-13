@@ -197,6 +197,11 @@ that is not there is a no-op rather than an error.
 
 ### The same three over HTTP
 
+**Off unless `WALGIT_ADMIN=1`.** Without these routes the admin credential is a
+token that reads and pushes; with them it can also delete a repository, so a
+deployment gets them only by asking. With the flag unset every route below is
+a **404**, whatever credential is presented.
+
 A server that holds the admin credential (`WALGIT_HTTP_TOKENS`) and no bucket
 credentials — a host minting one repository per tenant — creates, deletes and
 measures one repository over HTTP instead:
@@ -228,6 +233,14 @@ curl -X POST -H "Authorization: Bearer $ADMIN" -H 'content-type: application/jso
   https://<host>/_walgit/admin/repos/my-thing/revoke-tokens --data '{ "since": "2026-11-11T12:00:00Z" }'
 ```
 
+- **For servers, not browsers.** A request that carries an `Origin` header, or
+  `Sec-Fetch-Site: cross-site`, is a **403** whatever its credential: a
+  browser holding the credential must not be made to spend it by a page on
+  another site, and a server-to-server caller sends neither header. A `POST`
+  with a body that is not `application/json` is a **415**. A name ending in
+  `.git` is a **400**: name the repository without the suffix (`my-thing`,
+  never `my-thing.git`), as a token's `repo` claim does. A caller that sent
+  any of these before the routes checked must stop.
 - **Create** claims the name by writing an empty `index.json` under an
   if-absent compare-and-swap, so of two creates racing for one name exactly one
   wins. A name that already has an Index — including one tombstoned and not yet
@@ -280,7 +293,16 @@ causing anything.
 
 ## The push path
 
-A push is persisted before it is acknowledged, and never the other way round:
+A push is persisted before it is acknowledged, and never the other way round.
+
+**Push many refs with `--atomic`.** Without it git's `receive-pack` runs one ref
+transaction per ref, and each one is a hook process and an Index publish:
+measured locally, 20 refs took 4.0 s and 100 took 13.5 s (about 0.15 s a ref),
+where the same pushes with `--atomic` (one transaction) took 0.5 s whatever the
+count. A host importing a repository's whole history (`git push --all`, `--tags`,
+`--mirror`) should pass `--atomic`; an ordinary push of one branch is unaffected.
+
+The steps:
 
 1. **`pre-receive`** — the pushed objects are in `$GIT_QUARANTINE_PATH`, visible
    to nobody. The packfile (and its `.idx`; never the `.keep`) is uploaded to
@@ -371,6 +393,39 @@ The materialize number is a **control loop, not a pass/fail gate**: it is linear
 in entry count, so exceeding the target means the WAL is replaying too many
 entries and the knob is the compaction threshold — not this code. A real bucket
 adds one round trip per entry on top, which moves the knob but not the shape.
+
+## The disk cache stays within the disk
+
+The bare repositories on a node's disk are a cache, and nothing used to remove
+one: on a `standard-1` container's 8 GB a repository may be 250 MiB and a
+compaction briefly doubles it, so a few dozen distinct active repositories fill
+the disk and every request for every tenant then fails (a push that meets it is
+unacknowledged, so safe, but so is everyone else's).
+
+When free space on the repositories' disk falls below
+**`WALGIT_CACHE_MIN_FREE_BYTES`** (default 1 GiB), the repositories used longest
+ago are removed, oldest first, until there is room (`src/cache-evict.ts`). It
+is checked when a repository is first brought onto the disk and otherwise at
+most every 30 seconds, one `statfs` each time. A removed repository is rebuilt
+from the log on its next use, which is the ordinary restore path (above), so
+this costs a cold read and nothing else.
+
+What it will not touch: a repository used within
+**`WALGIT_CACHE_MIN_IDLE_SECONDS`** (default 600), because the disk cannot say
+whether a request is working in one right now; the repository the current
+request names; and anything in the directory that is not a `<repo id>.git`
+folder. If everything on the disk is that recent the disk is simply full, and
+the failure is the honest one (`ENOSPC`) rather than live work deleted. Where
+the platform cannot report free space nothing is removed. "Used" is a marker
+file (`walgit-used`) touched on every access, not the directory's own
+modification time, which git moves for reasons that have nothing to do with a
+request; the marker moving does not count as a change to the cache when a
+stopping container decides whether to take a new snapshot. The operator CLI
+never evicts: it can materialize into a directory the operator chose.
+
+A request that works in one repository for longer than the idle time (a very
+slow clone) is not protected by it. Raise `WALGIT_CACHE_MIN_IDLE_SECONDS` on a
+deployment whose clones can run longer than ten minutes.
 
 ## Compaction
 
@@ -755,9 +810,19 @@ alongside the ref list every browse answer carries. `status` is `added`,
   subprocess rather than buffered. Hitting either sets `truncated: true`;
   `totals` still counts every changed file.
   Every git command of one compare also runs under a shared **10-second**
-  budget, because git is synchronous in the process that serves pushes; a
-  comparison that needs longer, or whose summary alone runs past 16 MiB, is
-  `503` (`unavailable`) rather than a partial answer — compare it in a clone.
+  budget; a comparison that needs longer, or whose summary alone runs past
+  16 MiB, is `503` (`unavailable`) rather than a partial answer; compare it in
+  a clone. git runs without blocking the process that serves pushes, and the
+  work is gated: at most **6** compares are computed at once
+  (`WALGIT_MAX_CONCURRENT_COMPARES`), and at most **2** for one tenant (the
+  token's `sub`) or, with none, one address
+  (`WALGIT_MAX_CONCURRENT_COMPARES_PER_SOURCE`). Past that the answer is `429`
+  with `Retry-After: 2`; nothing queues. The total is more than twice the
+  share on purpose, so two busy tenants cannot hold every slot; keep that room
+  when lowering either. A client that disconnects stops its compare and frees
+  its slot at once. A client that shows the same
+  comparison repeatedly should keep the answer, keyed by the two commits it
+  names (`base.oid`, `head.oid`), rather than ask again.
   When the file cap is hit, only the listed files' sections are kept in the
   diff.
 - **Refusals.** An unknown ref, or an oid the Cache does not hold, is `404`; a
@@ -792,6 +857,27 @@ curl -X POST "https://$HOST/_walgit/merge?repo=my-thing" \
   answer is `409` with `"error": "stale"` and the `actual` commit, and nothing
   is written. Of two merges racing for one target exactly one lands; the other
   is `409` (`stale`, or `contended` when it lost to a write still in flight).
+- **A retry is safe.** A caller whose reply was lost sends the same request
+  again, with the `expected` it always had. If that merge is what the target
+  now stands at, the answer is the first one again, `200`, with
+  `"already": true` and nothing written: a fast-forward is recognised by the
+  target standing at the source's commit, a squash by a tip whose only parent
+  is `expected` and whose message carries this source's `Merged-from`
+  trailer. Once anything else has moved the target, the retry is the honest
+  `409` `stale`.
+- **A squash commit says what was merged, and who asked only if you turn that
+  on.** The host appends a trailer to `message`: `Merged-from: <the source
+  commit>`. With **`WALGIT_MERGE_REQUESTED_BY=1`** it appends a second,
+  `Requested-by: <the token's sub, or what names the credential>`: the author
+  line is the request's claim, `Requested-by` is the credential the host
+  verified. That is off by default because it writes the token's `sub` into
+  the commit message, where it stays for the life of the history and is read
+  by everyone who can read the repository, a public one included; turn it on
+  only if `sub` is an identifier you are content to publish (an account id,
+  not a person's email). Trailers the message already ends with stay
+  trailers. Neither trailer is proof of anything: anyone who may push to the
+  target can write a commit carrying the same lines, so read them as the
+  host's note on its own merges, not as provenance (a signed push is that).
 - **A merge is a push.** The host builds the result in a scratch repository
   and pushes it into its own Cache, so every rule a push meets applies — the
   size caps, `WALGIT_APPEND_ONLY`, the Index compare-and-swap that publishes it
@@ -801,7 +887,9 @@ curl -X POST "https://$HOST/_walgit/merge?repo=my-thing" \
   (`unavailable`) — retry it.
 - **Bounded.** Building the merge (merge base, ancestry, a squash's three-way
   merge) has **20 seconds**; past that it is `503` (`too-large`) — merge it in
-  a clone. A merge is **counted as one push** against the per-source window
+  a clone. The push that publishes it has **two minutes**; past that it is
+  `503` (`unavailable`) and may still land, so read the target before
+  retrying. A merge is **counted as one push** against the per-source window
   (`WALGIT_MAX_PUSHES_PER_SOURCE`, below), `429` (`rate-limited`) once spent.
 - **Answers.** `200` with `{ repo, method, source: { ref, oid }, target: { ref,
   previous, oid }, commit, files, totals, truncated }` — the compare's file
@@ -979,7 +1067,8 @@ Optional instance configuration (plain env, not secrets): `WALGIT_APPEND_ONLY`,
 `WALGIT_MAX_PUSH_BYTES_PER_SOURCE`, `WALGIT_RATE_WINDOW_SECONDS`,
 `WALGIT_RETENTION_HOURS`, `WALGIT_CLAIMED_RETENTION_HOURS`,
 `WALGIT_PUBLIC`, `WALGIT_SIGNER_LISTS`, `WALGIT_WEB` (the web view above),
-`WALGIT_MERGE` (host merges, above) —
+`WALGIT_MERGE` (host merges, above), `WALGIT_MERGE_REQUESTED_BY` (naming who
+asked in a squash commit, above), `WALGIT_ADMIN` (the admin routes, above):
 each unset means the behaviour is off
 and `GET /` does not claim it. `WALGIT_EVENTS_URL` and `WALGIT_EVENTS_TOKEN` (a
 secret) turn on the ref-event stream below, `WALGIT_WEBHOOK_URL` and
@@ -987,6 +1076,26 @@ secret) turn on the ref-event stream below, `WALGIT_WEBHOOK_URL` and
 `WALGIT_PUSH_CERT_SEED` (a secret)
 turns on signed pushes, and `WALGIT_PRIVATE_REPOS` (a secret) turns on read
 gating.
+
+Limits that have a default, where unset means the default and not "off":
+`WALGIT_MAX_CONCURRENT_COMPARES` (6) and
+`WALGIT_MAX_CONCURRENT_COMPARES_PER_SOURCE` (2), the compare gate above;
+`WALGIT_TOKEN_MAX_LIFETIME_SECONDS` (2592000, 30 days), the longest a scoped
+token may be good for; `WALGIT_WEBHOOK_BUDGET_SECONDS` (300), how long one
+push's webhook deliveries may take together; `WALGIT_CACHE_MIN_FREE_BYTES`
+(1 GiB) and `WALGIT_CACHE_MIN_IDLE_SECONDS` (600), the disk cache's floor and
+idle time above; `WALGIT_EDGE_BODY_LIMIT_BYTES` (100000000), the request-body
+limit in front of the deployment; `WALGIT_MAX_EVENT_SOCKETS` (1000) and
+`WALGIT_MAX_EVENT_SOCKETS_PER_SOURCE` (25), the event sockets below.
+
+**Set `WALGIT_MAX_PUSH_BYTES` under the request-body limit in front of you.**
+With no cap walgit accepts whatever it is sent, so a push larger than the
+edge's limit (100 MB on Cloudflare's Free and Pro plans) is refused there,
+after the whole upload, and a client reads the closed connection as a dropped
+network. 94371840 (90 MiB) fits under 100 MB with room for the ref commands.
+The server says so at boot when the cap is unset or within a MiB of the
+limit; on another plan or behind another proxy, name its limit with
+`WALGIT_EDGE_BODY_LIMIT_BYTES` and the check uses that.
 
 `WALGIT_OPERATOR` and `WALGIT_CONTACT` name **who runs this deployment** and
 where to write about it — a takedown, an abuse report, anything else. They are
@@ -1267,6 +1376,23 @@ key).
 
 ## Ref events
 
+One Durable Object holds every socket for the deployment, and every announcement
+walks all of them, so sockets are bounded: at most **1,000** in all
+(`WALGIT_MAX_EVENT_SOCKETS`) and at most **25** for one source
+(`WALGIT_MAX_EVENT_SOCKETS_PER_SOURCE`), each a `503` with `Retry-After: 30`
+past its limit. A subscriber needs one socket (a `watch` names up to 64
+repositories), so a source holding 25 is leaking them. A source is who the
+opener was verified to be, never the header it sent: a scoped token counts as
+its tenant (`sub`, or its repository where the issuer names none), a deployment
+secret counts as that secret however it is spelled, and everything else (every
+subscriber of a public deployment that presents nothing the edge can verify)
+counts as the client's address. So one holder cannot get past its share by
+varying a username or minting a token per socket, and a stranger cannot fill
+the total by typing headers. Raise the second setting where one source really
+is many subscribers: a host that connects them all with one shared secret, or
+a public deployment whose readers sit behind one address. Both are edge-only
+settings, so changing one restarts no container.
+
 An agent working in a sandbox cannot be told anything: it has no ingress, no
 stable address and often no listening port, so a webhook has nowhere to go.
 Every agent therefore pays a background tax — _is my local main still current?_
@@ -1331,11 +1457,12 @@ walgit behaves exactly as without it. The URL is never published — `/llms.txt`
 says only that the webhook is on.
 
 Each moved ref is one POST with a JSON body. The names are the stream's, plus
-`oldSha`, an `id` and a `timestamp`:
+`oldSha`, an `id`, a `push` and a `timestamp`:
 
 ```json
 {
   "id": "01JD3Q8X6M2P4R7T9V0WXYZABC",
+  "push": "01JD3Q8X6M2P4R7T9V0WXYZABD",
   "repo": "my-thing",
   "ref": "refs/heads/main",
   "oldSha": "9f2c…",
@@ -1344,8 +1471,10 @@ Each moved ref is one POST with a JSON body. The names are the stream's, plus
 }
 ```
 
-`oldSha` is `null` when the push created the ref and `sha` is `null` when it
-deleted it; `merged` (the Proposals the move landed) appears exactly when it does
+`push` is shared by every event of one push (the events are delivered
+concurrently and retried independently, so within a push they arrive in no
+particular order). `oldSha` is `null` when the push created the ref and `sha` is
+`null` when it deleted it; `merged` (the Proposals the move landed) appears exactly when it does
 on the stream. The headers are `X-Walgit-Event` (the `id` again),
 `X-Walgit-Timestamp` (Unix seconds at the attempt) and `X-Walgit-Signature`:
 `sha256=` and the hex HMAC-SHA256, keyed by the secret, of
@@ -1360,12 +1489,27 @@ seconds each), every attempt carries the same `id` and body, and the timestamp
 is re-stamped so a late retry is still fresh. Any other 4xx, and any redirect,
 is not repeated — a redirect is never followed, so the signed body only ever
 goes to the configured URL. One push's events go out at most four at a time,
-with jittered backoff. It all runs in the detached announcer, so a receiver
-that is down never fails or slows a push. That is also the limit of "at least
-once": an event whose attempts all fail is dropped, and so is one still being
-retried when the container restarts — nothing replays it, because the refs are
-in `index.json` regardless. The secret is used verbatim as the HMAC key
+with jittered backoff, and the whole push has a **five-minute** delivery budget
+(`WALGIT_WEBHOOK_BUDGET_SECONDS`, default 300): past it the events not yet
+attempted are dropped, each with a log line, so a push of a thousand refs
+meeting a dead receiver cannot keep a process alive indefinitely. It all runs
+in the detached announcer, so a receiver that is down never fails or slows a
+push. The announcer has none of the push's streams, so its lines (an event
+refused, given up on, or dropped with the budget spent, each naming the event
+id and never the secret or the URL) are appended to a file the server names
+at boot and copies into its own log every two seconds (`src/detached-log.ts`):
+they are in the container's log, a moment late, and the compactor's are too. That is also the limit of "at least once": an event whose attempts all
+fail is dropped, and so is one still being retried when the container
+restarts. Nothing replays it, because the refs are in `index.json` regardless.
+The secret is used verbatim as the HMAC key
 (surrounding whitespace included) and is never logged.
+
+**Ordering.** Events are not ordered, within a push (above) or across pushes: a
+retried event for an earlier push can arrive after a later push's event for
+the same ref. Each event says what it moved (`oldSha` to `sha`), so a receiver
+can order a ref's events by following that chain; and because events are
+latest state, not a log, the simplest correct receiver treats one as "this ref
+moved, read it" and fetches the ref rather than trusting arrival order.
 
 Verify on the receiver against the **raw** body — parse it after:
 
@@ -1474,11 +1618,38 @@ work. Other repositories' tokens and the admin credential are unaffected. Absent
   response's `announced` says whether that was acknowledged. If it was not, the
   socket is still re-judged against the Index before the next event it would
   be sent, so it is never served after the revocation.
-- **Deleting the repository discards its revocation**, with everything else in
-  `index.json` — an admin delete once collected, and retention expiry alike.
-  The name is then first-come again, and a revoked `write` token that has not
-  reached `exp` could re-create it. To end every token for good, rotate the
-  signing key (`WALGIT_TOKEN_PUBLIC_KEYS`); keep lifetimes short regardless.
+- **Deleting a repository ends its tokens, and the end outlives it.** The moment
+  an operator's delete tombstones a repository (the admin route, or
+  `walgit delete`) every scoped token for it is refused, whenever it was
+  issued, with a message saying the repository is being deleted. A repository
+  marked by retention expiry keeps its tokens until it is collected, because a
+  push lifts that mark and a scoped token must be able to make the push. An
+  operator's delete of a repository the sweep had already marked replaces that
+  mark with the operator's own: the tokens end at once, the operator's grace
+  period applies, and no push lifts it. When
+  a repository is collected, either way, the revocation floor is written to
+  `walgit/revocations/<name>.json`, outside `repos/` and so outside every
+  repository walk, *before* the Index goes; a repository later created under
+  the same name (an admin create, or a first push) starts from that floor, so
+  a token issued before the deletion is still refused and one issued after
+  works. A floor that cannot be read refuses (503) rather than being
+  forgotten. Floors do not pile up: one is removed once it is older than the
+  longest any token can live (366 days, below) plus a day, when no token it
+  refused can still be unexpired; collections and the expiry sweep clear the
+  old ones as they go. To end every token for every repository, rotate the signing key
+  (`WALGIT_TOKEN_PUBLIC_KEYS`); keep lifetimes short regardless.
+- **A token's lifetime is at most 30 days** (`exp` minus `iat`); a longer one is
+  refused as invalid. A token is revocable only by a repository-wide instant, so
+  a lifetime an issuer could set to the end of time would be a credential that
+  can never be taken back one at a time. `WALGIT_TOKEN_MAX_LIFETIME_SECONDS`
+  sets another cap, shorter or longer, up to **366 days**: a larger value is
+  read as 366 days, and that ceiling is not a setting, because it is what
+  lets a deleted repository's revocation record be removed safely. The edge
+  and the container both apply it. Tokens are still honoured 60 seconds past `exp` (the clock skew); keep
+  real lifetimes to minutes or hours.
+- **Without an object store no scoped token is accepted.** Revocation is read
+  from the Index, so a node that cannot reach one answers a scoped token `503`
+  rather than waving it through unchecked.
 - **Rolling back** to a walgit older than this field ignores it, which makes
   every revoked token valid again until `exp`.
 - **It only moves forward.** An older `since` than the one stored leaves the
@@ -1510,6 +1681,43 @@ Three places decide whether a credential is needed — the container's git auth
 themselves, two of them accepting only `1` while `/llms.txt` accepted `true` as
 well, so a host spelling it `true` told an agent no credential was needed and
 then answered 401 to every clone.
+
+## Settings for a host with tenants
+
+What a deployment that gives each tenant its own repositories sets, gathered in
+one place (the sections above say why). Secrets belong in the instance's
+`workerSecrets`, the rest in `workerVars`; a name not in
+`shared/container-env.ts` never reaches the container.
+
+| Setting | Kind | Value | Why |
+|---|---|---|---|
+| `WALGIT_HTTP_TOKENS` | secret | one or more random tokens | The admin credential. Not for tenants. |
+| `WALGIT_S3_ENDPOINT`, `WALGIT_S3_BUCKET`, `WALGIT_S3_ACCESS_KEY_ID`, `WALGIT_S3_SECRET_ACCESS_KEY` | secret | the bucket's S3 API | Without them the host refuses every push and every scoped token. |
+| `WALGIT_TOKEN_PUBLIC_KEYS` | var | the issuer's Ed25519 public key(s), base64url | Turns on scoped tokens. The private key never reaches walgit. |
+| `WALGIT_TOKEN_MAX_LIFETIME_SECONDS` | var | default 2592000 (30 days), at most 366 days | The longest a scoped token may be good for. |
+| `WALGIT_ADMIN` | var | `1` | The create, delete, usage and revoke routes. Off otherwise. |
+| `WALGIT_MERGE` | var | `1` | Server-side merge, for review without a checkout. |
+| `WALGIT_MERGE_REQUESTED_BY` | var | unset, or `1` | Writes the token's `sub` into each squash commit. Leave unset if `sub` could identify a person. |
+| `WALGIT_WEB` | var | `1` | The browse routes, including compare. |
+| `WALGIT_MAX_CONCURRENT_COMPARES`, `WALGIT_MAX_CONCURRENT_COMPARES_PER_SOURCE` | var | defaults (6, 2) | How many compares are computed at once, in all and for one tenant. Keep the total above twice the share. |
+| `WALGIT_MAX_PUSH_BYTES` | var | `94371840` (90 MiB) | Behind a 100 MB request-body limit a bigger push dies at the edge after the whole upload; boot warns when this is unset or too high. |
+| `WALGIT_MAX_REPO_BYTES` | var | for example `262144000` (250 MiB) | One repository must not be able to fill the disk. |
+| `WALGIT_MAX_PUSHES_PER_SOURCE`, `WALGIT_MAX_NEW_REPOS_PER_SOURCE`, `WALGIT_RATE_WINDOW_SECONDS` | var | tune to traffic | Counted per token `sub` (the tenant), else per address. |
+| `WALGIT_WEBHOOK_URL` | var | the host's push receiver | Optional; needs the secret below. |
+| `WALGIT_WEBHOOK_SECRET` | secret | random | The HMAC key for the webhook. |
+| `WALGIT_EVENTS_URL`, `WALGIT_EVENTS_TOKEN` | var, secret | the deployment's own origin, random | Optional ref-event stream. |
+| `WALGIT_MAX_EVENT_SOCKETS`, `WALGIT_MAX_EVENT_SOCKETS_PER_SOURCE` | var | defaults (1000, 25) | A source is the token's tenant, the deployment secret, or the client's address. Raise the second when every subscriber presents one shared secret. |
+| `WALGIT_CACHE_MIN_FREE_BYTES`, `WALGIT_CACHE_MIN_IDLE_SECONDS` | var | defaults (1 GiB, 600 s) | The disk cache's floor. |
+
+**Leave unset:** `WALGIT_PUBLIC` (a host with tenants is token-gated),
+`WALGIT_APPEND_ONLY` (a host cleans up branches), and the Signer List, Reader
+List and Proposal settings. Private reads (`WALGIT_PRIVATE_REPOS`) need a
+public host and so cannot coexist with a gated one; scoped tokens are how a
+gated host keeps tenants apart. Retention (`WALGIT_RETENTION_HOURS`,
+`WALGIT_CLAIMED_RETENTION_HOURS`) is for a host whose repositories are meant
+to expire.
+
+**Pushing a repository's history:** pass `--atomic` (see [The push path](#the-push-path)).
 
 ## Tests
 
