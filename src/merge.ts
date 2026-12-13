@@ -719,3 +719,116 @@ export function verdictFromPushOutput(
       : 'the merge push failed; retry it',
   }
 }
+
+/**
+ * The most conflicted paths a mergeability check answers with: the compare's
+ * file cap, for the reason the compare has one: the answer is a summary on the
+ * request path, and a client that needs every path resolves it in a clone.
+ */
+export const MERGEABLE_MAX_PATHS = COMPARE_MAX_FILES
+
+/** Would `head` merge cleanly into `base`? Computed, never written. */
+export type Mergeability = {
+  result: 'clean' | 'conflict'
+  /** The conflicted paths, at most `MERGEABLE_MAX_PATHS`; empty when clean. */
+  paths: string[]
+  /** `true` when there were more conflicted paths than `paths` carries. */
+  truncated: boolean
+  /**
+   * `true` when `base` already holds `head` (the head is an ancestor of the
+   * base): `clean`, but a merge would answer `up-to-date` and move nothing.
+   */
+  upToDate: boolean
+  /** Both sides, peeled to the commits that were merged. */
+  base: string
+  head: string
+  mergeBase: string
+}
+
+/**
+ * The squash merge's own test (`merge-base`, then `merge-tree --write-tree`)
+ * stopped before anything is built: no commit, no push, no ref, ever
+ * (`op=mergeable`, `src/http.ts`).
+ *
+ * `merge-tree --write-tree` WRITES the merged trees and blobs it computes, so
+ * it runs where `mergeInCache` runs it: in a throwaway bare repository that
+ * borrows the Cache's objects through `alternates`. Every object the check
+ * makes lands there and is deleted with it; the served repository's objects,
+ * refs and Index are read, never written.
+ *
+ * `null` when either side is not a commit the Cache holds; `'unrelated'` when
+ * the two share no history; `'too-large'` when the budget ran out. Anything
+ * else git fails at is thrown: the store or the disk, not an answer about the
+ * branches.
+ */
+export async function checkMergeable(
+  cacheDir: string,
+  base: string,
+  head: string,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<Mergeability | 'unrelated' | 'too-large' | null> {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'walgit-mergeable-'))
+  const scrub = (text: string) =>
+    text.trim().replaceAll(scratch, '<check>').replaceAll(cacheDir, '<repository>')
+  const gitDir = path.join(scratch, 'check.git')
+  const deadline = Date.now() + timeoutMs
+  const timed = async (args: string[], operands: string[]) => {
+    // Spent already: no point starting git only to kill it.
+    // (Or nobody is waiting any more: the same answer, and git is not run.)
+    if (Date.now() >= deadline || signal?.aborted) throw new MergeTimedOut()
+    const res = await gitAsyncWithin(args, deadline - Date.now(), { gitDir, operands }, signal)
+    if (res.timedOut) throw new MergeTimedOut()
+    return res
+  }
+  try {
+    await gitAsync(['init', '--bare', '--quiet'], { operands: [gitDir] })
+    fs.writeFileSync(
+      path.join(gitDir, 'objects', 'info', 'alternates'),
+      `${path.join(cacheDir, 'objects')}\n`,
+    )
+
+    const peeled: string[] = []
+    for (const rev of [base, head]) {
+      const res = await timed(['rev-parse', '--verify', '--quiet'], [`${rev}^{commit}`])
+      const oid = res.stdout.trim()
+      if (res.status !== 0 || !OID.test(oid)) return null
+      peeled.push(oid)
+    }
+    const [baseCommit, headCommit] = peeled as [string, string]
+
+    const mb = await timed(['merge-base'], [baseCommit, headCommit])
+    const mergeBase = mb.stdout.trim()
+    if (mb.status === 1 && mergeBase === '') return 'unrelated'
+    if (mb.status !== 0 || !OID.test(mergeBase)) {
+      throw new Error(`walgit mergeable: git merge-base failed: ${scrub(mb.stderr)}`)
+    }
+
+    const merged = await timed(
+      ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z'],
+      [baseCommit, headCommit],
+    )
+    const [tree = '', ...rest] = merged.stdout.split('\0')
+    if (merged.status !== 0 && merged.status !== 1) {
+      throw new Error(`walgit mergeable: git merge-tree failed: ${scrub(merged.stderr)}`)
+    }
+    if (!OID.test(tree)) {
+      throw new Error(`walgit mergeable: git merge-tree wrote no tree: ${scrub(merged.stderr)}`)
+    }
+    const all = merged.status === 1 ? [...new Set(rest.filter((name) => name !== ''))] : []
+    return {
+      result: merged.status === 1 ? 'conflict' : 'clean',
+      paths: all.slice(0, MERGEABLE_MAX_PATHS),
+      truncated: all.length > MERGEABLE_MAX_PATHS,
+      upToDate: mergeBase === headCommit,
+      base: baseCommit,
+      head: headCommit,
+      mergeBase,
+    }
+  } catch (err) {
+    if (err instanceof MergeTimedOut) return 'too-large'
+    throw err
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true })
+  }
+}

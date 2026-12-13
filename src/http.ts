@@ -52,8 +52,19 @@ import {
   SMART_HTTP,
   type ContainerRejectKind,
 } from '../shared/protocol'
-import { createComputeGate, DEFAULT_COMPARE_LIMITS, type ComputeGateLimits } from './compute-gate'
-import { MAX_MERGE_BODY_BYTES, parseMergeRequest, type MergeOps, type MergeResult } from './merge'
+import {
+  createComputeGate,
+  DEFAULT_ARCHIVE_LIMITS,
+  DEFAULT_COMPARE_LIMITS,
+  type ComputeGateLimits,
+} from './compute-gate'
+import {
+  MAX_MERGE_BODY_BYTES,
+  parseMergeRequest,
+  type Mergeability,
+  type MergeOps,
+  type MergeResult,
+} from './merge'
 import { MAX_SEED_BYTES, parseRevoke, parseSeed, type AdminOps } from './admin'
 import { revokedMessage, tokenRevoked } from '../shared/token-revocation'
 import { emptyReadResponse } from './empty-read'
@@ -128,6 +139,13 @@ export type HttpHandlerDeps = {
    * (`src/compute-gate.ts`). Optional: a handler given none uses the defaults.
    */
   compareLimits?: ComputeGateLimits
+  /**
+   * The largest `op=archive` answer, in gzip bytes (`WALGIT_MAX_ARCHIVE_BYTES`),
+   * and how many archives may be built at once. Optional: a handler given
+   * neither uses `DEFAULT_MAX_ARCHIVE_BYTES` and `DEFAULT_ARCHIVE_LIMITS`.
+   */
+  maxArchiveBytes?: number
+  archiveLimits?: ComputeGateLimits
   /**
    * Run one expiry sweep. Optional: an instance that is not given one simply
    * does not answer the endpoint, which is what a deployment with no timer in
@@ -361,6 +379,39 @@ export type BrowseReads = {
   ) => Promise<
     (Comparison & { peeled: { base: string; head: string } }) | 'unrelated' | 'too-large' | null
   >
+  /**
+   * Would `head` merge cleanly into `base`? The squash merge's own test,
+   * stopped before anything is built (`checkMergeable` in `src/merge.ts`):
+   * computed in a throwaway repository, never a ref or an object written into
+   * the Cache. `null` when the Cache holds no such commit, `'unrelated'` when
+   * the two share no history, `'too-large'` past the budget. Optional for the
+   * reason `compare` is: a wiring without one answers `op=mergeable` with a 404.
+   */
+  mergeable?: (
+    repo: ResolvedRepo,
+    base: string,
+    head: string,
+    limits: { timeoutMs: number; signal?: AbortSignal },
+  ) => Promise<Mergeability | 'unrelated' | 'too-large' | null>
+  /**
+   * One commit's tree as a `tar.gz` with no wrapper folder (`archiveRev` in
+   * `src/browse.ts`), within the bounds given; `null` when the Cache cannot
+   * resolve `rev` to a commit, `{ refused }` for a tree that must not be
+   * unpacked. Optional for the reason `compare` is: a wiring without one
+   * answers `op=archive` with a 404.
+   */
+  archive?: (
+    repo: ResolvedRepo,
+    rev: string,
+    limits: { maxBytes: number; timeoutMs: number; signal?: AbortSignal },
+  ) => Promise<
+    | { bytes: Uint8Array; commit: string }
+    | { refused: string }
+    | 'too-large'
+    | 'timed-out'
+    | 'failed'
+    | null
+  >
 }
 
 /** What a browse reads out of one Index. */
@@ -484,6 +535,21 @@ function wantsDiffText(request: Request, url: URL): boolean {
 const COMPARE_TIMEOUT_MS = 10_000
 
 /**
+ * The largest archive `op=archive` will answer when the deployment sets no
+ * `WALGIT_MAX_ARCHIVE_BYTES`: 150 MiB of gzip. A larger one is refused 413;
+ * a repository that size is one to clone, not to download in one response.
+ */
+export const DEFAULT_MAX_ARCHIVE_BYTES = 150 * 1024 * 1024
+
+/**
+ * How long one archive may run git for, in all: sixty seconds. Longer than a
+ * compare's ten because an archive reads every blob of a tree rather than the
+ * difference between two; past it the answer is a 503 to retry, not a cut-off
+ * tarball.
+ */
+const ARCHIVE_TIMEOUT_MS = 60_000
+
+/**
  * One blob, as bytes, with the type its CONTENT earns and never its name.
  *
  * This is the security property of the whole web view, stated in one place. A
@@ -596,6 +662,11 @@ function createRouter(deps: HttpHandlerDeps): (req: Request) => Promise<Response
   // Held here for the same reason as the limiter: a gate built per request would
   // count one request and refuse nobody.
   const compareGate = createComputeGate(deps.compareLimits ?? DEFAULT_COMPARE_LIMITS)
+  const archiveGate = createComputeGate(deps.archiveLimits ?? DEFAULT_ARCHIVE_LIMITS)
+  const maxArchiveBytes =
+    deps.maxArchiveBytes !== undefined && deps.maxArchiveBytes > 0
+      ? Math.floor(deps.maxArchiveBytes)
+      : DEFAULT_MAX_ARCHIVE_BYTES
 
   /**
    * Does this push bring a name into existence?
@@ -724,6 +795,8 @@ function createRouter(deps: HttpHandlerDeps): (req: Request) => Promise<Response
     const op = url.searchParams.get('op')
     if (op === 'refs') return json(common)
     if (op === 'compare') return compare(reads, request, url, resolved, index.refs, common, claims)
+    if (op === 'archive') return archive(reads, request, url, resolved, index.refs, claims)
+    if (op === 'mergeable') return mergeable(reads, request, url, resolved, common, claims)
     if (op !== 'tree' && op !== 'blob' && op !== 'raw' && op !== 'log') return NOT_FOUND()
 
     // The history cursor, checked before anything else this request would do.
@@ -990,6 +1063,223 @@ function createRouter(deps: HttpHandlerDeps): (req: Request) => Promise<Response
       base: { ref: base, oid: peeled.base },
       head: { ref: head, oid: peeled.head },
       ...comparison,
+    })
+  }
+
+  /**
+   * `op=mergeable`: would the commit `head` merge cleanly into the commit
+   * `base`? The question a review screen asks before anyone presses Merge.
+   *
+   * A READ, so it is an op of the browse endpoint rather than of the merge
+   * path: it moves no ref and writes no object into the Cache
+   * (`checkMergeable`), so a `read` token may ask it, and it is gated by every
+   * rule a browse is: the Private gate and the Index above it, a name nobody
+   * pushed to the 404 that creates nothing.
+   *
+   * Both sides are FULL commit ids, never ref names: the caller stores the
+   * answer against the exact pair it names, and a ref resolved here could
+   * have moved between the caller reading it and this check.
+   *
+   * Bounded as a compare, by the SAME gate (the two are the same kind of
+   * on-demand git work on the one container, and a client asking both for one
+   * review must not get twice the share), and by the compare's ten-second
+   * budget. NOT charged against the per-source push window a merge is: nothing
+   * is pushed, and a re-check of every open branch after a push to main must
+   * not spend the pushes of the tenant that made it.
+   */
+  async function mergeable(
+    reads: BrowseReads,
+    request: Request,
+    url: URL,
+    resolved: ResolvedRepo,
+    common: Record<string, unknown>,
+    claims: ScopedClaims | null,
+  ): Promise<Response> {
+    if (!reads.mergeable) return NOT_FOUND()
+    const base = url.searchParams.get('base') ?? ''
+    const head = url.searchParams.get('head') ?? ''
+    if (!OID.test(base) || !OID.test(head)) {
+      return reject(
+        400,
+        'invalid',
+        'walgit: a mergeability check names both a base and a head, each a full commit id\n',
+      )
+    }
+
+    const source = rateSourceOf(request, claims)
+    const release = compareGate.enter(
+      source === null
+        ? null
+        : source.per === 'tenant'
+          ? `tenant:${source.sub}`
+          : `address:${source.address}`,
+    )
+    if (release === null) {
+      return reject(
+        429,
+        'unavailable',
+        'walgit: too many comparisons are being computed right now; retry in a moment\n',
+        { 'retry-after': '2' },
+      )
+    }
+
+    let result: Awaited<ReturnType<NonNullable<BrowseReads['mergeable']>>>
+    try {
+      const repo = deps.ensureRepo(resolved)
+      if (deps.syncRepo) {
+        try {
+          await deps.syncRepo(repo)
+        } catch (err) {
+          return reject(
+            503,
+            'unavailable',
+            fault('the repository could not be checked against the log', err),
+          )
+        }
+      }
+      try {
+        result = await reads.mergeable(repo, base, head, {
+          timeoutMs: COMPARE_TIMEOUT_MS,
+          // As a compare: a client that disconnects frees its slot at once.
+          signal: request.signal,
+        })
+      } catch (err) {
+        return reject(
+          503,
+          'unavailable',
+          fault('the mergeability check could not be completed', err),
+        )
+      }
+    } finally {
+      release()
+    }
+    if (result === null) return NOT_FOUND()
+    if (result === 'too-large') {
+      return reject(
+        503,
+        'unavailable',
+        'walgit: this merge is too large to check on the request path; merge it in a clone to see\n',
+      )
+    }
+    if (result === 'unrelated') {
+      return reject(
+        400,
+        'invalid',
+        'walgit: the base and the head share no history, so there is no merge to check\n',
+      )
+    }
+    return json({ ...common, ...result })
+  }
+
+  /**
+   * `op=archive`: one commit's tree as a `tar.gz`, with no wrapper folder.
+   *
+   * Reached only from `browse`, so it is read under every rule a browse is:
+   * the deployment credential or a scoped token for THIS repository (`read`
+   * or `write`; another repository's is refused 403 before this), the Private
+   * gate, and an Index that must exist. `ref` resolves the way a browse ref
+   * does: an Index key (prefix optional) or a full oid, and nothing else
+   * reaches git. Bounded like a compare: a slot in its own gate keyed by
+   * tenant (429 when full), a time budget (503), and a byte cap (413).
+   */
+  async function archive(
+    reads: BrowseReads,
+    request: Request,
+    url: URL,
+    resolved: ResolvedRepo,
+    refs: Record<string, string>,
+    claims: ScopedClaims | null,
+  ): Promise<Response> {
+    if (!reads.archive) return NOT_FOUND()
+    const requested = url.searchParams.get('ref') ?? ''
+    if (requested === '') {
+      return reject(400, 'invalid', 'walgit: an archive names the ref it is of\n')
+    }
+    const ref = resolveRef(refs, requested)
+    if (ref === null) return NOT_FOUND()
+    const rev = refs[ref] ?? ref
+
+    const source = rateSourceOf(request, claims)
+    const release = archiveGate.enter(
+      source === null
+        ? null
+        : source.per === 'tenant'
+          ? `tenant:${source.sub}`
+          : `address:${source.address}`,
+    )
+    if (release === null) {
+      return reject(
+        429,
+        'unavailable',
+        'walgit: too many archives are being built right now; retry in a moment\n',
+        { 'retry-after': '5' },
+      )
+    }
+
+    let result: Awaited<ReturnType<NonNullable<BrowseReads['archive']>>>
+    try {
+      const repo = deps.ensureRepo(resolved)
+      if (deps.syncRepo) {
+        try {
+          await deps.syncRepo(repo)
+        } catch (err) {
+          return reject(
+            503,
+            'unavailable',
+            fault('the repository could not be checked against the log', err),
+          )
+        }
+      }
+      result = await reads.archive(repo, rev, {
+        maxBytes: maxArchiveBytes,
+        timeoutMs: ARCHIVE_TIMEOUT_MS,
+        // A client that disconnects stops git and frees its slot (and the
+        // memory the archive was being held in) at once.
+        signal: request.signal,
+      })
+    } finally {
+      release()
+    }
+    if (result === null) return NOT_FOUND()
+    if (result === 'too-large') {
+      return reject(
+        413,
+        'size-cap',
+        `walgit: this archive is larger than ${maxArchiveBytes} bytes; clone the repository instead\n`,
+      )
+    }
+    // About the tree, not about this attempt: a 4xx, so nothing retries it.
+    if (typeof result === 'object' && 'refused' in result) {
+      return reject(422, 'invalid', `walgit: this commit cannot be archived: ${result.refused}\n`)
+    }
+    if (result === 'timed-out' || result === 'failed') {
+      return reject(
+        503,
+        'unavailable',
+        result === 'failed'
+          ? 'walgit: this archive could not be built; retry in a moment\n'
+          : 'walgit: this archive could not be built in time; retry in a moment, or clone the repository\n',
+      )
+    }
+    // `gitBoundedAsync` hands back its own exactly-sized buffer, so this is not
+    // a view into a shared pool (contrast `rawBlob`) and is sent without a copy:
+    // a second copy would double what the gate above is sized to hold.
+    const { bytes } = result
+    const body =
+      bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+        ? (bytes.buffer as ArrayBuffer)
+        : (bytes.slice().buffer as ArrayBuffer)
+    return new Response(body, {
+      headers: {
+        'content-type': 'application/gzip',
+        'content-length': String(bytes.byteLength),
+        'content-disposition': `attachment; filename="${resolved.repoId}-${result.commit}.tar.gz"`,
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+        'x-robots-tag': 'noindex',
+        // The commit archived, peeled, what a caller deploys and records.
+        'x-walgit-commit': result.commit,
+      },
     })
   }
 

@@ -21,16 +21,16 @@ import { BOOT_MARKER } from '../shared/container-snapshot'
 import { parseTokens } from '../shared/credentials'
 import { scopedTokenMaxLifetime, tokenPublicKeysConfigError } from '../shared/scoped-token'
 import { createAdminOps } from './admin'
-import { createMergeOps } from './merge'
+import { checkMergeable, createMergeOps } from './merge'
 import { signerListsEnabled } from './signers'
 import { announceConfigFromEnv, announceTokensRevoked } from './announce'
 import { TokenRevocationReader } from '../shared/token-revocation'
-import { compareRevs, listCommits, listTree, readBlob, statBlob } from './browse'
+import { archiveRev, compareRevs, listCommits, listTree, readBlob, statBlob } from './browse'
 import { clearBootResidue } from './boot-residue'
 import { forwardDetachedLog } from './detached-log'
 import { ensureBareRepo } from './cache'
 import { ensureCacheRoom, roomOptionsFromEnv, touchUsed } from './cache-evict'
-import { compareLimitsFromEnv } from './compute-gate'
+import { archiveLimitsFromEnv, compareLimitsFromEnv } from './compute-gate'
 import { configuredDeleteGraceMs } from './delete-repo'
 import { publishUploadPackAtBoot } from './edge-refs'
 import { configuredClaimedExpiryMs, configuredExpiryMs, expireRepos } from './expire'
@@ -294,6 +294,11 @@ try {
     runBackend: runGitHttpBackend,
     capabilities: caps,
     compareLimits: compareLimitsFromEnv(process.env),
+    // The largest `op=archive` answer and how many are built at once
+    // (src/http.ts). Read here and not through `capabilitiesFrom`: they bound
+    // one read and are nothing the instruction pages promise.
+    maxArchiveBytes: positiveNumber(process.env.WALGIT_MAX_ARCHIVE_BYTES) ?? undefined,
+    archiveLimits: archiveLimitsFromEnv(process.env),
     // Create, delete and measure one repository for a server holding the admin
     // credential (`src/admin.ts`). Absent without a store, where there is no
     // Index to claim a name in; the handler also withholds the routes from a
@@ -411,6 +416,9 @@ try {
           readBlob: (repo, rev, path) => readBlob(repo.dir, rev, path),
           listCommits: (repo, rev, before, limit) => listCommits(repo.dir, rev, before, limit),
           compare: (repo, base, head, limits) => compareRevs(repo.dir, base, head, limits),
+          archive: (repo, rev, limits) => archiveRev(repo.dir, rev, limits),
+          mergeable: (repo, base, head, limits) =>
+            checkMergeable(repo.dir, base, head, limits.timeoutMs, limits.signal),
         }
       : undefined,
     // Read gating, and only where all three halves exist (docs/adr/0013): the

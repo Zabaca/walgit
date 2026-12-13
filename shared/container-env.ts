@@ -72,6 +72,11 @@ export const CONTAINER_ENV = [
   // check of the cap above (`pushCapAdvice`). The container boots, so it asks.
   'WALGIT_EDGE_BODY_LIMIT_BYTES',
   'WALGIT_MAX_REPO_BYTES',
+  // The largest `op=archive` answer and how many are built at once
+  // (src/http.ts). The archive is built in the container, so it asks.
+  'WALGIT_MAX_ARCHIVE_BYTES',
+  'WALGIT_MAX_CONCURRENT_ARCHIVES',
+  'WALGIT_MAX_CONCURRENT_ARCHIVES_PER_SOURCE',
   // The ref-event stream's two halves. The push path announces from inside the
   // container, so it needs both where to announce (the Worker's own public
   // origin) and the secret that proves it is walgit's push path and not a

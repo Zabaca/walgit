@@ -153,6 +153,14 @@ export interface Env extends ContainerBindings {
   WALGIT_EDGE_BODY_LIMIT_BYTES?: string
   WALGIT_MAX_REPO_BYTES?: string
   /**
+   * The largest `op=archive` answer, in bytes (default 157286400), and how
+   * many archives are built at once, in all (default 3) and for one source
+   * (default 1). Forwarded to the container.
+   */
+  WALGIT_MAX_ARCHIVE_BYTES?: string
+  WALGIT_MAX_CONCURRENT_ARCHIVES?: string
+  WALGIT_MAX_CONCURRENT_ARCHIVES_PER_SOURCE?: string
+  /**
    * What one source may spend in a window (src/rate-limit.ts). All off unless
    * set; the window defaults when a count is set without one. Forwarded to the
    * container, which is where the verdict is reached — this side only states

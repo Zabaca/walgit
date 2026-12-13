@@ -230,10 +230,12 @@ export const REPOS_PATH = '/repos'
 /**
  * One repository's refs and one level of its tree, read on the Cache.
  *
- * `?repo=&op=refs|tree|blob|raw|log&ref=&path=`, and `?repo=&op=compare&base=&head=`
- * — the one op a client calls directly rather than through a page, a review of
- * a branch with no checkout (README, *Comparing two refs*). Under `/_walgit/`
- * for the reason every endpoint above is: the prefix is reserved and a repository is reached at
+ * `?repo=&op=refs|tree|blob|raw|log&ref=&path=`; `?repo=&op=compare&base=&head=`,
+ * a review of a branch with no checkout (README, *Comparing two refs*); and
+ * `?repo=&op=archive&ref=`, one commit as a tarball (README, *Downloading a
+ * commit as a tarball*). The last two are the ops a client calls directly
+ * rather than through a page. Under `/_walgit/` for the reason every endpoint
+ * above is: the prefix is reserved and a repository is reached at
  * `/<name>.git/…`, so it cannot shadow one.
  *
  * Every other op is for the EDGE rather than for a client — the browse pages are

@@ -92,13 +92,40 @@ export const DEFAULT_COMPARE_LIMITS: ComputeGateLimits = { total: 6, perSource: 
 export function compareLimitsFromEnv(
   env: Record<string, string | undefined> = process.env,
 ): ComputeGateLimits {
-  const whole = (raw: string | undefined): number | null => {
-    const value = positiveNumber(raw)
-    return value !== null && Number.isInteger(value) ? value : null
-  }
   return {
     total: whole(env.WALGIT_MAX_CONCURRENT_COMPARES) ?? DEFAULT_COMPARE_LIMITS.total,
     perSource:
       whole(env.WALGIT_MAX_CONCURRENT_COMPARES_PER_SOURCE) ?? DEFAULT_COMPARE_LIMITS.perSource,
   }
+}
+
+/**
+ * How many archives (`op=archive`) may be built at once, in all and for one
+ * source, when a deployment sets nothing. Lower than the compare's, because an
+ * archive is HELD in memory up to its cap before it is answered (so a refusal
+ * can be a status): three of them at the default 150 MiB is the most one
+ * container should hold for downloads. Three and not two, so that two sources
+ * at their share leave a third its own (`DEFAULT_COMPARE_LIMITS` says why).
+ */
+export const DEFAULT_ARCHIVE_LIMITS: ComputeGateLimits = { total: 3, perSource: 1 }
+
+/**
+ * The archive gate this process was configured with
+ * (`WALGIT_MAX_CONCURRENT_ARCHIVES`, `WALGIT_MAX_CONCURRENT_ARCHIVES_PER_SOURCE`),
+ * read as `compareLimitsFromEnv` reads the compare's.
+ */
+export function archiveLimitsFromEnv(
+  env: Record<string, string | undefined> = process.env,
+): ComputeGateLimits {
+  return {
+    total: whole(env.WALGIT_MAX_CONCURRENT_ARCHIVES) ?? DEFAULT_ARCHIVE_LIMITS.total,
+    perSource:
+      whole(env.WALGIT_MAX_CONCURRENT_ARCHIVES_PER_SOURCE) ?? DEFAULT_ARCHIVE_LIMITS.perSource,
+  }
+}
+
+/** A whole, positive count, or `null` for anything else. */
+function whole(raw: string | undefined): number | null {
+  const value = positiveNumber(raw)
+  return value !== null && Number.isInteger(value) ? value : null
 }

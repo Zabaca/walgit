@@ -835,6 +835,118 @@ alongside the ref list every browse answer carries. `status` is `added`,
   or `write` token for the repository may compare, another repository's token
   is `403`, and a public deployment answers it with no credential at all.
 
+### Checking whether a branch merges
+
+`GET /_walgit/browse?repo=<name>&op=mergeable&base=<commit>&head=<commit>` asks
+whether `head` would merge cleanly into `base` (the question a review screen
+wants answered before anyone presses Merge) and **writes nothing**: no ref
+moves, no object is added to the repository, nothing is pushed. It is the
+squash merge's own test (`merge-base`, then `git merge-tree --write-tree`)
+stopped before a commit is built, run in a throwaway repository that borrows
+the Cache's objects and is deleted with everything `merge-tree` wrote into it.
+
+`base` and `head` are **full commit ids**, not ref names: a client stores the
+answer against the exact pair it asked about, and a branch read here could
+already have moved since the client read it. It answers JSON, alongside the ref
+list every browse answer carries:
+
+```json
+{
+  "repo": "my-thing",
+  "result": "conflict",
+  "paths": ["src/app.ts"],
+  "truncated": false,
+  "upToDate": false,
+  "base": "…",
+  "head": "…",
+  "mergeBase": "…"
+}
+```
+
+`result` is `clean` or `conflict`; `paths` lists the conflicted files (empty
+when clean, at most **300**, with `truncated` set past that) and never carries
+a conflict marker. `base` and `head` are the commits merged, peeled, so an
+annotated tag's id reports the commit it names.
+
+It answers for a **squash** merge, the host merge that can conflict. `clean`
+says the three-way merge has no conflict; `upToDate: true` adds that `base`
+already holds `head`, so `/_walgit/merge` would answer `up-to-date` and move
+nothing. A fast-forward can still be refused as not one after a `clean`
+answer; the check does not model it.
+
+- **Bounded as a compare, by the compare's gate.** The check takes a slot in
+  the same in-flight gate a compare does (by default at most **6** at once
+  and **2** per tenant or address, `WALGIT_MAX_CONCURRENT_COMPARES` and
+  `WALGIT_MAX_CONCURRENT_COMPARES_PER_SOURCE`; `429` with `Retry-After: 2`
+  past that, nothing queued), and every git command of one check shares the
+  same **10-second** budget; past it the answer is `503` (`unavailable`), and
+  the merge is one to check in a clone. A client that disconnects stops the
+  check and frees its slot at once.
+- **Not a push.** Unlike `/_walgit/merge` it is **not** counted against the
+  per-source push window (`WALGIT_MAX_PUSHES_PER_SOURCE`): nothing is pushed,
+  and re-checking every open branch after a push to main must not spend the
+  pushes of whoever made it.
+- **Refusals.** A `base` or `head` that is missing or is not a full commit id
+  is `400`; a commit the Cache does not hold is `404`; two commits sharing no
+  history are `400`; a store or disk fault is `503`.
+- **Gated as a browse.** It exists only with `WALGIT_WEB` on, never creates a
+  name, and is read under the same deployment credential, Read Challenge and
+  Scoped Token rules: a `read` or `write` token for the repository may ask,
+  another repository's token is `403`, and the deployment credential may ask
+  about any repository.
+
+### Downloading a commit as a tarball
+
+`GET /_walgit/browse?repo=<name>&op=archive&ref=<ref>` answers one commit's
+tree as a gzipped tarball (`git archive --format=tar.gz`), for a builder that
+needs a project's source and must not hold a git credential: the caller
+downloads it once with a short `read` token and hands the bytes on. There is
+**no wrapper folder**: every entry is the repository-relative path, as a
+checkout lays it out (unlike GitHub's `<owner>-<repo>-<sha>/`). `ref` resolves
+the way every browse ref does (an Index key, `refs/heads/` or `refs/tags/`
+optional, or a full oid) and is peeled to its commit, which the answer names in
+`X-Walgit-Commit`. The body is `application/gzip` with a `Content-Length` and
+`Cache-Control: no-store`.
+
+- **Bounded.** The archive is built in full before the first byte is answered,
+  so an oversized one is refused with a status instead of a body that stops
+  half way: past **`WALGIT_MAX_ARCHIVE_BYTES`** of gzip (default **150 MiB**)
+  the answer is `413` (`size-cap`), and the repository is one to clone. Its
+  git commands share a **60-second** budget; past it, or when `git archive`
+  itself fails, the answer is `503`, to retry. At most **3** archives are built
+  at once (`WALGIT_MAX_CONCURRENT_ARCHIVES`), and at most **1** for one tenant
+  (the token's `sub`) or, with none, one address
+  (`WALGIT_MAX_CONCURRENT_ARCHIVES_PER_SOURCE`); past that the answer is `429`
+  with `Retry-After: 5`. Lower than the compare's gate because each one is held
+  in memory up to the cap (three at 150 MiB is 450 MiB): size the three
+  settings together against the container's memory, and keep the total above
+  twice the share so two tenants cannot hold every slot. A client that
+  disconnects stops its archive and frees its slot at once.
+- **Refusals.** A request naming no `ref` is `400`; an unknown ref, or an oid
+  the Cache does not hold, is `404`.
+- **A tree that would unpack outside its folder is refused, not archived.**
+  walgit does not fsck what is pushed, so a commit can hold a tree no checkout
+  would produce. One that holds a symbolic link and also an entry beneath that
+  link's path (`a` as a link, and `a/passwd`) would unpack, with an extractor
+  that follows links, by writing through the link to wherever it points; the
+  answer is `422` (`invalid`) naming both paths, and nothing is archived. A
+  second entry under the link's own name is refused the same way. Names are
+  compared as a disk that ignores case and Unicode form would see them, since
+  the archive cannot know where it will be unpacked: a link `A` beside
+  `a/passwd`, or a composed `é` beside a decomposed one, are one name on the
+  disk most Macs use, and are refused too (so a tree that keeps a link and
+  another entry apart only by case cannot be downloaded this way; clone it). So
+  is a tree with a path git will not carry (a `..`, `.`, empty or `.git`
+  component, or any path `git archive` itself refuses). These are about the
+  commit, so a retry gets the same answer. A symbolic link with nothing
+  beneath it is archived as it is stored, whatever it points at, the outside
+  of the tree included: unpack with a tool that does not follow links out of
+  the folder, as you would for any tarball you did not make.
+- **Gated as a browse.** It exists only with `WALGIT_WEB` on, never creates a
+  name, and is read under the same deployment credential, Read Challenge and
+  Scoped Token rules: a `read` or `write` token for the repository may download
+  it, another repository's token is `403`.
+
 ### Merging a branch on the host
 
 With **`WALGIT_MERGE=1`** (off by default; [ADR-0022](../../../../../docs/adr/0022-a-host-merge-is-a-push-the-host-makes-where-a-deployment-opts-in.md)),
@@ -1086,7 +1198,9 @@ push's webhook deliveries may take together; `WALGIT_CACHE_MIN_FREE_BYTES`
 (1 GiB) and `WALGIT_CACHE_MIN_IDLE_SECONDS` (600), the disk cache's floor and
 idle time above; `WALGIT_EDGE_BODY_LIMIT_BYTES` (100000000), the request-body
 limit in front of the deployment; `WALGIT_MAX_EVENT_SOCKETS` (1000) and
-`WALGIT_MAX_EVENT_SOCKETS_PER_SOURCE` (25), the event sockets below.
+`WALGIT_MAX_EVENT_SOCKETS_PER_SOURCE` (25), the event sockets below;
+`WALGIT_MAX_ARCHIVE_BYTES` (157286400), `WALGIT_MAX_CONCURRENT_ARCHIVES` (3)
+and `WALGIT_MAX_CONCURRENT_ARCHIVES_PER_SOURCE` (1), the tarball download.
 
 **Set `WALGIT_MAX_PUSH_BYTES` under the request-body limit in front of you.**
 With no cap walgit accepts whatever it is sent, so a push larger than the
@@ -1390,8 +1504,11 @@ counts as the client's address. So one holder cannot get past its share by
 varying a username or minting a token per socket, and a stranger cannot fill
 the total by typing headers. Raise the second setting where one source really
 is many subscribers: a host that connects them all with one shared secret, or
-a public deployment whose readers sit behind one address. Both are edge-only
-settings, so changing one restarts no container.
+a public deployment whose readers sit behind one address. An address is one
+address: a client that holds a block of them (an IPv6 prefix) is as many
+sources as it has addresses, up to the total, so an operator who needs to hold
+such a client to one share rate-limits by prefix in front of the deployment.
+Both are edge-only settings, so changing one restarts no container.
 
 An agent working in a sandbox cannot be told anything: it has no ingress, no
 stable address and often no listening port, so a webhook has nowhere to go.
@@ -1700,6 +1817,7 @@ one place (the sections above say why). Secrets belong in the instance's
 | `WALGIT_MERGE_REQUESTED_BY` | var | unset, or `1` | Writes the token's `sub` into each squash commit. Leave unset if `sub` could identify a person. |
 | `WALGIT_WEB` | var | `1` | The browse routes, including compare. |
 | `WALGIT_MAX_CONCURRENT_COMPARES`, `WALGIT_MAX_CONCURRENT_COMPARES_PER_SOURCE` | var | defaults (6, 2) | How many compares are computed at once, in all and for one tenant. Keep the total above twice the share. |
+| `WALGIT_MAX_ARCHIVE_BYTES`, `WALGIT_MAX_CONCURRENT_ARCHIVES`, `WALGIT_MAX_CONCURRENT_ARCHIVES_PER_SOURCE` | var | defaults (150 MiB, 3, 1) | The largest tarball download and how many are built at once; each is held in memory up to the cap. |
 | `WALGIT_MAX_PUSH_BYTES` | var | `94371840` (90 MiB) | Behind a 100 MB request-body limit a bigger push dies at the edge after the whole upload; boot warns when this is unset or too high. |
 | `WALGIT_MAX_REPO_BYTES` | var | for example `262144000` (250 MiB) | One repository must not be able to fill the disk. |
 | `WALGIT_MAX_PUSHES_PER_SOURCE`, `WALGIT_MAX_NEW_REPOS_PER_SOURCE`, `WALGIT_RATE_WINDOW_SECONDS` | var | tune to traffic | Counted per token `sub` (the tenant), else per address. |

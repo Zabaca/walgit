@@ -896,6 +896,12 @@ curl 'https://${host}${BROWSE_PATH}?repo=$NAME&op=compare&base=main&head=feature
 \`\`\`
 
 A review without a checkout: \`head\` against its merge base with \`base\` (three-dot), as JSON — \`mergeBase\`, \`files\` (\`path\`, \`previousPath\` for a rename, \`status\` added/modified/deleted/renamed, \`additions\`, \`deletions\`, \`binary\`), \`totals\` and the unified \`diff\`. Add \`&format=diff\` for the diff alone as text. At most 300 files and 1 MiB of diff; past either, \`truncated\` is true and \`totals\` still counts everything. An unknown ref is 404; two refs with no history in common are 400; a comparison too large to compute in ten seconds is 503 — compare it in a clone.
+
+\`\`\`sh
+curl 'https://${host}${BROWSE_PATH}?repo=$NAME&op=mergeable&base=<full commit id>&head=<full commit id>'${caps.publicAccess ? '' : ' -u walgit:$TOKEN'}
+\`\`\`
+
+Would \`head\` merge cleanly into \`base\`? Both are full commit ids, never ref names: keep the answer against that exact pair. JSON: \`result\` (\`clean\` or \`conflict\`), \`paths\` (the conflicted files, at most 300, \`truncated\` past that), \`upToDate\` (\`base\` already holds \`head\`, so a merge would move nothing), \`base\`, \`head\` and \`mergeBase\`, for a squash merge. It writes nothing (no ref, no object) and is not a push, so it never counts against a push limit; it shares the compare's ten-second budget and in-flight cap (429 with \`Retry-After\` when full). A commit this host does not hold is 404; a missing or abbreviated id, or two commits with no history in common, is 400.
 `
     : ''
 }${

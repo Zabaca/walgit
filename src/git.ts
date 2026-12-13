@@ -362,7 +362,10 @@ export async function gitAsyncWithin(
   args: readonly string[],
   timeoutMs: number,
   opts: GitOptions = {},
+  signal?: AbortSignal,
 ): Promise<GitResult & { timedOut: boolean }> {
+  // Nobody is waiting: do not start git only to kill it.
+  if (signal?.aborted) return { status: 1, stdout: '', stderr: '', timedOut: true }
   const child = Bun.spawn(['git', ...argv(args, opts)], {
     env: childEnv(opts),
     stdin: opts.input === undefined ? 'ignore' : new TextEncoder().encode(opts.input),
@@ -370,22 +373,35 @@ export async function gitAsyncWithin(
     stderr: 'pipe',
   })
   let timedOut = false
-  const timer = setTimeout(
-    () => {
-      timedOut = true
-      child.kill('SIGKILL')
-    },
-    Math.max(1, timeoutMs),
-  )
+  let stop: () => void = () => undefined
+  const stopped = new Promise<null>((resolve) => {
+    stop = () => resolve(null)
+  })
+  // The deadline, or the caller no longer waiting (`signal`): either way git
+  // is killed and the answer is the one a timeout gives. The answer does not
+  // wait for the pipes to close: a process git started (a pager, a hook, an
+  // alias) can outlive it holding them open, and the caller has stopped caring.
+  const giveUp = () => {
+    timedOut = true
+    child.kill('SIGKILL')
+    stop()
+  }
+  const timer = setTimeout(giveUp, Math.max(1, timeoutMs))
+  signal?.addEventListener('abort', giveUp, { once: true })
   try {
-    const [stdout, stderr, status] = await Promise.all([
+    const finished = Promise.all([
       new Response(child.stdout).text(),
       new Response(child.stderr).text(),
       child.exited,
     ])
+    finished.catch(() => undefined)
+    const done = await Promise.race([finished, stopped])
+    if (done === null) return { status: 1, stdout: '', stderr: '', timedOut: true }
+    const [stdout, stderr, status] = done
     return { status: timedOut ? 1 : status, stdout, stderr, timedOut }
   } finally {
     clearTimeout(timer)
+    signal?.removeEventListener('abort', giveUp)
   }
 }
 

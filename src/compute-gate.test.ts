@@ -5,7 +5,13 @@
 
 import { describe, expect, test } from 'bun:test'
 
-import { compareLimitsFromEnv, createComputeGate, DEFAULT_COMPARE_LIMITS } from './compute-gate'
+import {
+  archiveLimitsFromEnv,
+  compareLimitsFromEnv,
+  createComputeGate,
+  DEFAULT_ARCHIVE_LIMITS,
+  DEFAULT_COMPARE_LIMITS,
+} from './compute-gate'
 
 describe('createComputeGate', () => {
   test('refuses past the total, and a release frees a slot', () => {
@@ -79,6 +85,31 @@ describe('compareLimitsFromEnv', () => {
           WALGIT_MAX_CONCURRENT_COMPARES_PER_SOURCE: bad,
         }),
       ).toEqual(DEFAULT_COMPARE_LIMITS)
+    }
+  })
+})
+
+describe('archiveLimitsFromEnv', () => {
+  test('unset means three in all and one for one source, which leaves a third source room', () => {
+    expect(archiveLimitsFromEnv({})).toEqual(DEFAULT_ARCHIVE_LIMITS)
+    expect(DEFAULT_ARCHIVE_LIMITS).toEqual({ total: 3, perSource: 1 })
+    expect(DEFAULT_ARCHIVE_LIMITS.total).toBeGreaterThan(2 * DEFAULT_ARCHIVE_LIMITS.perSource)
+  })
+
+  test('a whole positive number is used, and junk falls back to the default', () => {
+    expect(
+      archiveLimitsFromEnv({
+        WALGIT_MAX_CONCURRENT_ARCHIVES: '6',
+        WALGIT_MAX_CONCURRENT_ARCHIVES_PER_SOURCE: '2',
+      }),
+    ).toEqual({ total: 6, perSource: 2 })
+    for (const bad of ['0', '-1', '1.5', 'many', '']) {
+      expect(
+        archiveLimitsFromEnv({
+          WALGIT_MAX_CONCURRENT_ARCHIVES: bad,
+          WALGIT_MAX_CONCURRENT_ARCHIVES_PER_SOURCE: bad,
+        }),
+      ).toEqual(DEFAULT_ARCHIVE_LIMITS)
     }
   })
 })

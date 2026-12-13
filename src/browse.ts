@@ -506,3 +506,181 @@ function statusOf(letter: string): CompareStatus {
   // of the path as far as a review is concerned.
   return 'modified'
 }
+
+/** The bounds one archive works under. The handler's, like `CompareLimits`. */
+export interface ArchiveLimits {
+  /** The most gzip bytes one archive may produce; past it the answer is `'too-large'`. */
+  maxBytes: number
+  /** Wall-clock budget for every git command of one archive, together. */
+  timeoutMs: number
+  /** Aborted when the caller stopped waiting: git is killed at once. */
+  signal?: AbortSignal
+}
+
+/** One commit's tree as a gzipped tarball, with the commit it was read at. */
+export type ArchiveResult = { bytes: Uint8Array; commit: string }
+
+/** A tree that will not be archived, and the reason, in words for the caller. */
+export type ArchiveRefusal = { refused: string }
+
+/**
+ * How much of a tree's listing one archive will read: 32 MiB of
+ * `ls-tree -r -z`, a few hundred thousand paths. A tree past it is one to
+ * clone.
+ */
+const ARCHIVE_LISTING_MAX_BYTES = 32 * 1024 * 1024
+
+/**
+ * A path as a disk that ignores case and Unicode form would see it: two paths
+ * with one answer here are ONE file on such a disk (the default on macOS, and
+ * common on Windows), whatever they are to git. Decomposed first so a composed
+ * and a decomposed spelling of one name meet, upper then lower so the letters
+ * that only match after full case mapping do too. It may call two names one
+ * that some disk keeps apart; that only refuses a tree that is safe, never the
+ * other way round.
+ */
+const onLooseDisk = (path: string) =>
+  path.normalize('NFD').toUpperCase().toLowerCase().normalize('NFC')
+
+/**
+ * Why this tree must not be handed out as a tarball, or `null` when it may.
+ *
+ * walgit does not fsck what is pushed, so a commit can hold a tree no checkout
+ * would produce, and `git archive` writes some of them faithfully:
+ *
+ *   - **A symlink with entries beneath it, or beside it under its own name.**
+ *     A tree holding a symlink `a` and also `a/passwd` archives as the link,
+ *     then a file "inside" it. An extractor that writes entries in order
+ *     follows the link and writes `passwd` wherever it points, outside the
+ *     folder it was told to unpack into; a second entry named `a` is written
+ *     through the link the same way. Refused whole: which of the two entries
+ *     the pusher meant is not walgit's to guess.
+ *
+ *     Names are compared as a disk that ignores case and Unicode form sees
+ *     them (`onLooseDisk`): a link `A` beside `a/passwd`, or a composed "é"
+ *     beside a decomposed one, are two paths to git and one on the disk most
+ *     Macs unpack onto, and the archive cannot know where it will be unpacked.
+ *   - **A path that is not a path.** A component of `..`, `.`, nothing at all,
+ *     or `.git`. git refuses these itself; found here first so the answer is
+ *     "this tree cannot be archived", not a fault to retry.
+ *
+ * A symlink on its own is archived as it is stored, whatever it points at,
+ * including outside the tree: that is what the repository holds, it is what a
+ * clone would check out, and nothing is written through it by unpacking.
+ */
+export function archiveRefusal(listing: string): string | null {
+  /** Each symlink, by the name a loose disk would give it. */
+  const symlinks = new Map<string, string>()
+  const paths: { entry: string; symlink: boolean }[] = []
+  for (const record of listing.split('\0')) {
+    if (record === '') continue
+    const tab = record.indexOf('\t')
+    if (tab === -1) return 'its tree could not be read'
+    const entry = record.slice(tab + 1)
+    const mode = record.slice(0, record.indexOf(' '))
+    for (const part of entry.split('/')) {
+      if (part === '' || part === '.' || part === '..' || part.toLowerCase() === '.git') {
+        return `its tree holds a path git will not carry (${JSON.stringify(entry)})`
+      }
+    }
+    const symlink = mode === '120000'
+    if (symlink) {
+      const name = onLooseDisk(entry)
+      const twin = symlinks.get(name)
+      // Two links one disk would call the same: the second is made through,
+      // or over, the first.
+      if (twin !== undefined) return clash(twin, entry, 'beside it under the same name')
+      symlinks.set(name, entry)
+    }
+    paths.push({ entry, symlink })
+  }
+  if (symlinks.size === 0) return null
+  for (const { entry, symlink } of paths) {
+    const name = onLooseDisk(entry)
+    // An entry that is not a link, where a link of that name is.
+    const twin = symlink ? undefined : symlinks.get(name)
+    if (twin !== undefined) return clash(twin, entry, 'beside it under the same name')
+    for (let slash = name.indexOf('/'); slash !== -1; slash = name.indexOf('/', slash + 1)) {
+      const above = symlinks.get(name.slice(0, slash))
+      if (above !== undefined) return clash(above, entry, 'beneath it')
+    }
+  }
+  return null
+}
+
+function clash(link: string, entry: string, where: string): string {
+  // Where the two differ only by case or Unicode form, say so: to the pusher
+  // they look like two unrelated paths.
+  const loose = !(entry === link || entry.startsWith(`${link}/`))
+  return `its tree holds a symbolic link ${JSON.stringify(link)} and also ${JSON.stringify(entry)} ${where}${loose ? ' (the same name on a disk that ignores case or Unicode form)' : ''}, which would unpack through the link`
+}
+
+/**
+ * One commit's tree as a `tar.gz`, with NO wrapper folder: every entry is the
+ * repository-relative path, exactly as a checkout would lay it out.
+ *
+ * `null` when the Cache cannot resolve `rev` to a commit; `'too-large'` when the
+ * gzip passes `maxBytes`; `'timed-out'` when the two commands together pass
+ * `timeoutMs`; `'failed'` when `git archive` itself fails on a commit that
+ * resolved (a fault on this side, never an absence). The bytes are held in
+ * full before anything is answered: the cap is what makes that safe, and it is
+ * what lets an oversized archive be refused with a status instead of a body
+ * that stops half way.
+ *
+ * `{ refused }` when the commit's tree is one that must not be unpacked
+ * (`archiveRefusal`), which no retry will change.
+ *
+ * Three commands under one deadline: `rev-parse` to peel `rev` to its commit
+ * (an annotated tag names a tag object, and the commit is what a caller
+ * deploys), `ls-tree` to read the tree's paths for `archiveRefusal`, then
+ * `git archive` of that commit. The revision arrives as a full oid
+ * (`src/http.ts`) and goes in as an operand all the same.
+ */
+export async function archiveRev(
+  gitDir: string,
+  rev: string,
+  limits: ArchiveLimits,
+): Promise<ArchiveResult | ArchiveRefusal | 'too-large' | 'timed-out' | 'failed' | null> {
+  const deadline = Date.now() + limits.timeoutMs
+  const left = () => Math.max(1, deadline - Date.now())
+  const signal = limits.signal ? { signal: limits.signal } : {}
+
+  const peel = await gitBoundedAsync(
+    ['rev-parse', '--verify', '--quiet'],
+    { limit: 4096, timeoutMs: left(), ...signal },
+    { gitDir, operands: [`${rev}^{commit}`] },
+  )
+  if (peel.outcome === 'timed-out') return 'timed-out'
+  const commit = text(peel.stdout).trim()
+  if (peel.outcome !== 'ok' || !OID.test(commit)) return null
+
+  // The whole tree's paths, before a byte of it is packed (`archiveRefusal`).
+  const listing = await gitBoundedAsync(
+    ['ls-tree', '-r', '-z', '--full-tree'],
+    { limit: ARCHIVE_LISTING_MAX_BYTES, timeoutMs: left(), ...signal },
+    { gitDir, operands: [commit] },
+  )
+  if (listing.outcome === 'timed-out') return 'timed-out'
+  if (listing.outcome === 'overflowed') return 'too-large'
+  if (listing.outcome !== 'ok') return 'failed'
+  const refused = archiveRefusal(text(listing.stdout))
+  if (refused !== null) return { refused }
+
+  // `tar.gz` is git's built-in gzip; no `--prefix`, so there is no wrapper
+  // folder. `--worktree-attributes` is deliberately absent: a bare Cache has no
+  // work tree, and only the commit's own `.gitattributes` may shape its archive.
+  const res = await gitBoundedAsync(
+    ['archive', '--format=tar.gz'],
+    { limit: limits.maxBytes, timeoutMs: left(), ...signal },
+    { gitDir, operands: [commit] },
+  )
+  if (res.outcome === 'timed-out') return 'timed-out'
+  if (res.outcome === 'overflowed') return 'too-large'
+  // git's own refusal of a path (the filesystem spellings of `.git` that the
+  // check above does not know) is about the tree, and no retry changes it.
+  if (res.outcome !== 'ok' && /invalid path/.test(res.stderr)) {
+    return { refused: 'its tree holds a path git will not carry' }
+  }
+  if (res.outcome !== 'ok') return 'failed'
+  return { bytes: res.stdout, commit }
+}

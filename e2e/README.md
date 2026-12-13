@@ -252,3 +252,25 @@ Under `--origin` the run leaves `walgit-live-*` repositories behind on that
 origin — collected by its retention window if it has one, permanent if not, with
 the claimed one claimed forever. It names them on the way out. Under `--local`
 there is nothing to leave: the node and its store go with the scratch directory.
+
+## `hosted.ts`: the hosted-git flow
+
+`bun run e2e:hosted` starts a node of its own (file store, scoped tokens, admin,
+merge and the web view on) and drives the flow a host with tenants has: create a
+repository, mint scoped tokens, clone and push with them, check one repository's
+token gets nothing from another's, compare, download a tarball, squash-merge
+(including a replay, a stale request and a conflict the mergeability check
+foretells), revoke tokens, read usage, push large files and several at once,
+delete. `--push-mib N` sets the size of the large pushes, `--concurrent N` how
+many run at once, `--skip-large` leaves them out.
+
+Against a deployment, give it the admin credential and the issuer's private key
+(PKCS#8 PEM) whose public half the deployment holds:
+
+    bun run e2e:hosted --origin https://git.example.com \
+      --admin-token "$WALGIT_ADMIN_TOKEN" --private-key ./issuer-ed25519.pem
+
+That is the check for a large push that fails only behind a real edge: a local
+run has no edge, no TLS and no slow uplink, so a pass here says the host is
+sound and says nothing about the path in front of it. It creates and deletes
+repositories of its own and touches no other.

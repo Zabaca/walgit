@@ -308,6 +308,9 @@ describe('every setting the container reads is one the Worker forwards', () => {
       'WALGIT_TOKEN_PUBLIC_KEYS',
       'WALGIT_TOKEN_MAX_LIFETIME_SECONDS',
       'WALGIT_EDGE_BODY_LIMIT_BYTES',
+      'WALGIT_MAX_ARCHIVE_BYTES',
+      'WALGIT_MAX_CONCURRENT_ARCHIVES',
+      'WALGIT_MAX_CONCURRENT_ARCHIVES_PER_SOURCE',
     ]
     const env = Object.fromEntries(names.map((name) => [name, 'x'])) as Record<string, string>
     expect(Object.keys(containerEnv(env)).toSorted()).toEqual(names.toSorted())

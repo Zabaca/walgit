@@ -11,14 +11,16 @@ import * as path from 'node:path'
 
 import { capabilitiesFrom, type CapabilityEnv } from '../shared/capabilities'
 import { renderLlms } from '../shared/llms'
-import { MERGE_PATH } from '../shared/protocol'
+import { BROWSE_PATH, MERGE_PATH } from '../shared/protocol'
 import { base64UrlEncode, mintScopedToken } from '../shared/scoped-token'
 import { loadIndex } from '../shared/wal-index'
 import { compareRevs } from './browse'
 import { ensureBareRepo } from './cache'
+import { gitAsyncWithin } from './git'
 import { runGitHttpBackend } from './git-backend'
-import { createHttpHandler } from './http'
+import { createHttpHandler, type BrowseReads } from './http'
 import {
+  checkMergeable,
   createMergeOps,
   MERGED_FROM,
   parseMergeRequest,
@@ -1025,4 +1027,436 @@ describe('the Cache is only a cache', () => {
     expect(await run(clone, 'log', '-1', '--format=%B')).toContain(`${MERGED_FROM}: ${feature}`)
     expect(await run(clone, 'fsck', '--no-dangling')).toBe('')
   }, 60_000)
+})
+
+describe('op=mergeable: would this branch merge, without writing anything', () => {
+  /** The real readers over the same store, as `src/server.ts` wires them. */
+  const reads = (over: Partial<BrowseReads> = {}): BrowseReads => ({
+    readIndex: async (repoId) => {
+      const { index, etag } = await loadIndex(store, repoId)
+      return etag === null ? null : { refs: index.refs, lastPush: null }
+    },
+    listTree: async () => [],
+    statBlob: async () => null,
+    readBlob: async () => null,
+    listCommits: async () => [],
+    mergeable: (repo, base, head, limits) => checkMergeable(repo.dir, base, head, limits.timeoutMs),
+    ...over,
+  })
+  const handlerWith = (env: CapabilityEnv, over: Partial<BrowseReads> = {}) =>
+    createHttpHandler({
+      reposDir,
+      tokens: [ADMIN],
+      public: false,
+      scopedTokenKeys: PUBLIC_KEY,
+      ensureRepo: ensureBareRepo,
+      syncRepo: (repo) => syncRepo(store, repo),
+      runBackend: runGitHttpBackend,
+      capabilities: capabilitiesFrom({ WALGIT_WEB: '1', ...env }),
+      browse: reads(over),
+    })
+  const check = (
+    handler: (req: Request) => Promise<Response>,
+    query: string,
+    headers: Record<string, string> = { authorization: `Bearer ${ADMIN}` },
+  ) => handler(new Request(`http://walgit.test${BROWSE_PATH}?op=mergeable&${query}`, { headers }))
+  const ask = (query: string, credential = ADMIN) =>
+    check(handlerWith({}), query, { authorization: `Bearer ${credential}` })
+
+  type Answer = {
+    repo: string
+    result: 'clean' | 'conflict'
+    paths: string[]
+    truncated: boolean
+    upToDate: boolean
+    base: string
+    head: string
+    mergeBase: string
+  }
+
+  /**
+   * Everything a check could have written into the served repository: its
+   * Index (etag and refs), the Cache's refs, every file under the Cache's
+   * `objects/`, and git's index (which a bare Cache has none of, and must
+   * still have none of after).
+   */
+  async function footprint(name: string) {
+    const { index, etag } = await loadIndex(store, name)
+    const dir = path.join(reposDir, `${name}.git`)
+    const objects = (fs.readdirSync(path.join(dir, 'objects'), { recursive: true }) as string[])
+      .map(String)
+      .toSorted()
+    return {
+      etag,
+      refs: index.refs,
+      cacheRefs: await run(dir, 'for-each-ref', '--format=%(refname) %(objectname)'),
+      objects,
+      gitIndex: fs.existsSync(path.join(dir, 'index')),
+    }
+  }
+
+  test('clean: answers the result, the peeled commits and the merge base, and writes nothing', async () => {
+    const { work, main, feature } = await makeRepo('mergeable-clean', { diverge: 'clean' })
+    // The push above went through this Cache, so it is warm: the footprint is
+    // taken BEFORE the first check, which is the one that would write.
+    const before = await footprint('mergeable-clean')
+
+    const res = await ask(`repo=mergeable-clean&base=${main}&head=${feature}`)
+    expect(res.status).toBe(200)
+    expect(res.headers.get('cache-control')).toBe('no-store')
+    const body = (await res.json()) as Answer
+    expect(body.repo).toBe('mergeable-clean')
+    expect(body.result).toBe('clean')
+    expect(body.paths).toEqual([])
+    expect(body.truncated).toBe(false)
+    expect(body.upToDate).toBe(false)
+    expect(body.base).toBe(main)
+    expect(body.head).toBe(feature)
+    expect(body.mergeBase).toBe(await run(work, 'merge-base', main, feature))
+
+    // The other way round, the head is already in the base: clean, and up to date.
+    const back = (await (
+      await ask(`repo=mergeable-clean&base=${feature}&head=${main}`)
+    ).json()) as Answer
+    expect(back.result).toBe('clean')
+    expect(back.upToDate).toBe(false)
+    const mb = await run(work, 'merge-base', main, feature)
+    const held = (await (
+      await ask(`repo=mergeable-clean&base=${main}&head=${mb}`)
+    ).json()) as Answer
+    expect(held.result).toBe('clean')
+    expect(held.upToDate).toBe(true)
+
+    expect(await footprint('mergeable-clean')).toEqual(before)
+    expect(before.gitIndex).toBe(false)
+  }, 30_000)
+
+  test('conflict: names the conflicted paths, and no ref moved and no object was added', async () => {
+    const { main, feature } = await makeRepo('mergeable-conflict', { diverge: 'conflict' })
+    const before = await footprint('mergeable-conflict')
+
+    const res = await ask(`repo=mergeable-conflict&base=${main}&head=${feature}`)
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as Answer
+    expect(body.result).toBe('conflict')
+    expect(body.paths).toEqual(['shared.txt'])
+    expect(body.truncated).toBe(false)
+    expect(body.base).toBe(main)
+    expect(body.head).toBe(feature)
+
+    // merge-tree wrote a merged tree and a blob with conflict markers: into
+    // the throwaway repository, never into the Cache.
+    expect(await footprint('mergeable-conflict')).toEqual(before)
+  }, 30_000)
+
+  test('the merge itself still conflicts afterwards: the check took nothing from it', async () => {
+    const { main } = await makeRepo('mergeable-then-merge', { diverge: 'conflict' })
+    const feature = (await loadIndex(store, 'mergeable-then-merge')).index.refs[
+      'refs/heads/feature'
+    ]!
+    expect(
+      (
+        (await (
+          await ask(`repo=mergeable-then-merge&base=${main}&head=${feature}`)
+        ).json()) as Answer
+      ).result,
+    ).toBe('conflict')
+    const res = await merge('mergeable-then-merge', {
+      source: 'feature',
+      target: 'main',
+      method: 'squash',
+      expected: main,
+      message: 'Land it',
+      author: AUTHOR,
+    })
+    expect(res.status).toBe(409)
+    expect(((await res.json()) as { conflicts: string[] }).conflicts).toEqual(['shared.txt'])
+  }, 30_000)
+
+  test('a commit the Cache does not hold is a 404', async () => {
+    const { main } = await makeRepo('mergeable-unknown')
+    const res = await ask(`repo=mergeable-unknown&base=${main}&head=${'0'.repeat(40)}`)
+    expect(res.status).toBe(404)
+  }, 30_000)
+
+  test('a ref name, an abbreviation or a missing side is a 400: both sides are full commit ids', async () => {
+    const { main, feature } = await makeRepo('mergeable-names')
+    for (const query of [
+      `base=main&head=${feature}`,
+      `base=${main}&head=feature`,
+      `base=${main.slice(0, 12)}&head=${feature}`,
+      `base=${main}`,
+      '',
+    ]) {
+      const res = await ask(`repo=mergeable-names&${query}`)
+      expect(res.status).toBe(400)
+    }
+  }, 30_000)
+
+  test('two histories with nothing in common are a 400', async () => {
+    const { work, main } = await makeRepo('mergeable-unrelated')
+    await run(work, 'checkout', '-q', '--orphan', 'island')
+    await run(work, 'rm', '-rqf', '.')
+    fs.writeFileSync(path.join(work, 'island.txt'), 'alone\n')
+    await run(work, 'add', '.')
+    await run(work, 'commit', '-qm', 'island')
+    await run(work, 'push', '-q', remote('mergeable-unrelated'), 'island')
+    const island = await run(work, 'rev-parse', 'island')
+    const res = await ask(`repo=mergeable-unrelated&base=${main}&head=${island}`)
+    expect(res.status).toBe(400)
+  }, 30_000)
+
+  test('a name nobody has pushed to is a 404 that creates nothing', async () => {
+    const oid = 'a'.repeat(40)
+    const res = await ask(`repo=mergeable-nobody&base=${oid}&head=${oid}`)
+    expect(res.status).toBe(404)
+    expect(fs.existsSync(path.join(reposDir, 'mergeable-nobody.git'))).toBe(false)
+  })
+
+  test("a read token for the repository may ask; another repository's token is a 403", async () => {
+    const { main, feature } = await makeRepo('mergeable-tokens')
+    const q = `repo=mergeable-tokens&base=${main}&head=${feature}`
+    expect((await ask(q, await scoped('read', 'mergeable-tokens'))).status).toBe(200)
+    expect((await ask(q, await scoped('write', 'mergeable-tokens'))).status).toBe(200)
+    expect((await ask(q, await scoped('read', 'someone-else'))).status).toBe(403)
+    expect((await check(handlerWith({}), q, {})).status).toBe(401)
+  }, 30_000)
+
+  test('it does not exist with WALGIT_WEB off', async () => {
+    const off = createHttpHandler({
+      reposDir,
+      tokens: [ADMIN],
+      public: false,
+      ensureRepo: ensureBareRepo,
+      runBackend: runGitHttpBackend,
+      capabilities: capabilitiesFrom({}),
+      browse: reads(),
+    })
+    const oid = 'a'.repeat(40)
+    expect((await check(off, `repo=anything&base=${oid}&head=${oid}`)).status).toBe(404)
+  })
+
+  test('it is never charged against the per-source push window', async () => {
+    const { main, feature } = await makeRepo('mergeable-window')
+    // One handler, so one limiter: the window the checks would have spent is
+    // the window the merge below is admitted from.
+    const limited = createHttpHandler({
+      reposDir,
+      tokens: [ADMIN],
+      public: false,
+      ensureRepo: ensureBareRepo,
+      syncRepo: (repo) => syncRepo(store, repo),
+      runBackend: runGitHttpBackend,
+      capabilities: capabilitiesFrom({
+        WALGIT_WEB: '1',
+        WALGIT_MERGE: '1',
+        WALGIT_MAX_PUSHES_PER_SOURCE: '1',
+      }),
+      browse: reads(),
+      merge: createMergeOps({
+        store,
+        ensureRepo: ensureBareRepo,
+        syncRepo: (repo) => syncRepo(store, repo),
+        signerLists: true,
+      }),
+    })
+    const headers = { authorization: `Bearer ${ADMIN}`, 'cf-connecting-ip': '203.0.113.9' }
+    for (let i = 0; i < 3; i++) {
+      const res = await check(
+        limited,
+        `repo=mergeable-window&base=${main}&head=${feature}`,
+        headers,
+      )
+      expect(res.status).toBe(200)
+    }
+    // The window of ONE push is still unspent: the merge is admitted.
+    const merged = await limited(
+      new Request(`http://walgit.test${MERGE_PATH}?repo=mergeable-window`, {
+        method: 'POST',
+        headers: { ...headers, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          source: 'feature',
+          target: 'main',
+          method: 'fast-forward',
+          expected: main,
+        }),
+      }),
+    )
+    expect(merged.status).toBe(200)
+  }, 30_000)
+
+  test('it shares the compare gate: past the in-flight cap it is a retryable 429', async () => {
+    const { main, feature } = await makeRepo('mergeable-gate')
+    let finish: () => void = () => undefined
+    const held = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    let started = 0
+    /** Until `n` requests are inside the gate: polled, not slept on, so a loaded box cannot race it. */
+    const inside = async (n: number) => {
+      for (let i = 0; i < 400 && started < n; i++) await Bun.sleep(5)
+      expect(started).toBe(n)
+    }
+    const gated = handlerWith(
+      {},
+      {
+        mergeable: async (repo, base, head, limits) => {
+          started += 1
+          await held
+          return checkMergeable(repo.dir, base, head, limits.timeoutMs)
+        },
+        // A compare held the same way, to show the two take slots from ONE gate.
+        compare: async () => {
+          started += 1
+          await held
+          return null
+        },
+      },
+    )
+    const q = `repo=mergeable-gate&base=${main}&head=${feature}`
+    const from = (address: string) => ({
+      authorization: `Bearer ${ADMIN}`,
+      'cf-connecting-ip': address,
+    })
+
+    // One source: two slots, the third refused.
+    const first = check(gated, q, from('203.0.113.1'))
+    const second = check(gated, q, from('203.0.113.1'))
+    await inside(2)
+    const third = await check(gated, q, from('203.0.113.1'))
+    expect(third.status).toBe(429)
+    expect(third.headers.get('retry-after')).toBe('2')
+
+    // The instance: four more sources fill the total of six (one of them a
+    // compare), and a seventh source is refused.
+    const fourth = check(gated, q, from('203.0.113.2'))
+    const more = [check(gated, q, from('203.0.113.5')), check(gated, q, from('203.0.113.6'))]
+    const compare = gated(
+      new Request(
+        `http://walgit.test${BROWSE_PATH}?repo=mergeable-gate&op=compare&base=${main}&head=${feature}`,
+        {
+          headers: from('203.0.113.3'),
+        },
+      ),
+    )
+    await inside(6)
+    expect((await check(gated, q, from('203.0.113.4'))).status).toBe(429)
+    expect(started).toBe(6)
+
+    finish()
+    expect((await first).status).toBe(200)
+    expect((await second).status).toBe(200)
+    expect((await fourth).status).toBe(200)
+    for (const res of await Promise.all(more)) expect(res.status).toBe(200)
+    await compare
+    // Released: the slots come back.
+    expect((await check(gated, q, from('203.0.113.1'))).status).toBe(200)
+  }, 30_000)
+
+  test('a client that disconnects stops the check: the handler hands its signal on', async () => {
+    const { main, feature } = await makeRepo('mergeable-gone')
+    const controller = new AbortController()
+    let sawAbort = false
+    const gated = handlerWith(
+      {},
+      {
+        mergeable: async (_repo, _base, _head, limits) => {
+          // What `checkMergeable` does with it is the next test; here, that
+          // the request's own signal is the one that arrives.
+          await new Promise<void>((resolve) => {
+            limits.signal!.addEventListener('abort', () => resolve(), { once: true })
+            controller.abort()
+          })
+          sawAbort = limits.signal!.aborted
+          return 'too-large'
+        },
+      },
+    )
+    const res = await gated(
+      new Request(
+        `http://walgit.test${BROWSE_PATH}?op=mergeable&repo=mergeable-gone&base=${main}&head=${feature}`,
+        { headers: { authorization: `Bearer ${ADMIN}` }, signal: controller.signal },
+      ),
+    )
+    expect(sawAbort).toBe(true)
+    expect(res.status).toBe(503)
+  }, 30_000)
+
+  test('git run under a deadline is killed when its signal aborts, long before the deadline', async () => {
+    const controller = new AbortController()
+    const started = Date.now()
+    setTimeout(() => controller.abort(), 100)
+    const res = await gitAsyncWithin(
+      ['-c', 'alias.slow=!sleep 5', 'slow'],
+      10_000,
+      {},
+      controller.signal,
+    )
+    expect(res.timedOut).toBe(true)
+    expect(Date.now() - started).toBeLessThan(2000)
+  })
+
+  test('a check past its budget is a 503, and leaves nothing behind', async () => {
+    const { main, feature } = await makeRepo('mergeable-budget', { diverge: 'conflict' })
+    const dir = path.join(reposDir, 'mergeable-budget.git')
+    expect(await checkMergeable(dir, main, feature, 0)).toBe('too-large')
+    // A caller that has gone is answered the same way, without git being run.
+    expect(await checkMergeable(dir, main, feature, 10_000, AbortSignal.abort())).toBe('too-large')
+    const res = await check(
+      handlerWith({}, { mergeable: async () => 'too-large' }),
+      `repo=mergeable-budget&base=${main}&head=${feature}`,
+    )
+    expect(res.status).toBe(503)
+  }, 30_000)
+
+  test('checkMergeable caps the paths it answers and says so', async () => {
+    const work = path.join(scratch, 'many-conflicts')
+    fs.mkdirSync(work)
+    await run(work, 'init', '-q', '-b', 'main')
+    const files = 305
+    for (let i = 0; i < files; i++) fs.writeFileSync(path.join(work, `f${i}.txt`), 'base\n')
+    await run(work, 'add', '.')
+    await run(work, 'commit', '-qm', 'base')
+    await run(work, 'checkout', '-qb', 'feature')
+    for (let i = 0; i < files; i++) fs.writeFileSync(path.join(work, `f${i}.txt`), 'feature\n')
+    await run(work, 'commit', '-qam', 'feature')
+    await run(work, 'checkout', '-q', 'main')
+    for (let i = 0; i < files; i++) fs.writeFileSync(path.join(work, `f${i}.txt`), 'main\n')
+    await run(work, 'commit', '-qam', 'main')
+    // Commit ids, as the route takes them: the throwaway repository borrows the
+    // objects and none of the refs.
+    const answer = await checkMergeable(
+      path.join(work, '.git'),
+      await run(work, 'rev-parse', 'main'),
+      await run(work, 'rev-parse', 'feature'),
+      10_000,
+    )
+    if (answer === null || typeof answer === 'string') throw new Error(`unexpected ${answer}`)
+    expect(answer.result).toBe('conflict')
+    expect(answer.paths).toHaveLength(300)
+    expect(answer.truncated).toBe(true)
+  }, 30_000)
+
+  test('/llms.txt describes it where the web view exists', () => {
+    expect(renderLlms('git.example.com', capabilitiesFrom({ WALGIT_WEB: '1' }))).toContain(
+      'op=mergeable',
+    )
+    expect(renderLlms('git.example.com', capabilitiesFrom({}))).not.toContain('op=mergeable')
+  })
+
+  test('every check, on every path, removes its throwaway repository', async () => {
+    const { main, feature } = await makeRepo('mergeable-leak', { diverge: 'conflict' })
+    const dir = path.join(reposDir, 'mergeable-leak.git')
+    const ours = () =>
+      new Set(fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith('walgit-mergeable-')))
+    // Directories some other run holds are not ours: only what THESE calls left counts.
+    const before = ours()
+    expect(((await checkMergeable(dir, main, feature, 10_000)) as { result: string }).result).toBe(
+      'conflict',
+    )
+    expect(await checkMergeable(dir, main, 'f'.repeat(40), 10_000)).toBeNull()
+    expect(await checkMergeable(dir, main, feature, 0)).toBe('too-large')
+    const left = [...ours()].filter((name) => !before.has(name))
+    expect(left).toEqual([])
+  }, 30_000)
 })
