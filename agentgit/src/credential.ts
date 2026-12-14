@@ -1,7 +1,7 @@
 /**
  * The credential helper: what git runs when a walgit repository is Private.
  *
- * A Private repository (docs/adr/0013 in Zabaca/zbc) refuses every read unless
+ * A Private repository (docs/adr/0026 in Zabaca/zbc) refuses every read unless
  * the reader proves, by signature, a key on its Reader List or its Signer
  * List. Over smart-HTTP there is no transport that signs a fetch — `git push
  * --signed` has no counterpart on `upload-pack` — so the only place a key can

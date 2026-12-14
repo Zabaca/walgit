@@ -59,7 +59,7 @@ export interface WatchConfig {
    * fresh per connect.
    *
    * A walgit event is a strict subset of what a fetch hands over (docs/adr/0009
-   * and 0013), so it is the same decision a clone makes: a deployment token
+   * and 0026), so it is the same decision a clone makes: a deployment token
    * where there is one, otherwise a signature over the host's challenge. It is
    * re-asked on each connect because a challenge stands for five minutes — a
    * cached header would come back after a long disconnect as a socket the host
