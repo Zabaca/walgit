@@ -73,7 +73,7 @@ describe('authorizeSubscribe', () => {
     expect(authorizeSubscribe({ authorization: null, tokens: [], isPublic: true })).toBe(true)
   })
 
-  // The Private dimension (docs/adr/0013). The verdicts come from the
+  // The Private dimension (docs/adr/0026). The verdicts come from the
   // container, which is the only half that can verify a signature; what is
   // decided here is what a watch naming several repositories is worth when one
   // of them is refused.
@@ -221,7 +221,7 @@ describe('parseAnnounce', () => {
   })
 
   test('carries which repositories changed their Reader List', () => {
-    // The revocation signal (docs/adr/0013). Internal to the announce wire —
+    // The revocation signal (docs/adr/0026). Internal to the announce wire —
     // the container names it, the Fan-out spends it, and nothing about it
     // reaches a subscriber's socket.
     const parsed = parseAnnounce({

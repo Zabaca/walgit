@@ -900,7 +900,7 @@ const pushProvenance: Scenario = {
 // ── 10. A Private repository, opened by the credential helper ───────────────
 
 /**
- * The whole of ADR-0013 from the outside, with no double anywhere in it.
+ * The whole of ADR-0026 from the outside, with no double anywhere in it.
  *
  * Every seam below is stubbed somewhere in the unit suite — the nonce, the
  * verifier, the Claim, git's credential protocol — and each stub is reasonable

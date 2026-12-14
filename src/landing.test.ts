@@ -1018,10 +1018,10 @@ describe('the roadmap', () => {
 
 /**
  * Private, which is a roadmap row on most deployments and a rule on one
- * (docs/adr/0013).
+ * (docs/adr/0026).
  *
  * The row has promised "after ownership" since ownership was designed, and
- * ADR-0013 spends it. What makes this worth rendering rather than rewriting is
+ * ADR-0026 spends it. What makes this worth rendering rather than rewriting is
  * the same thing that made ownership worth it: the mechanism ships in the app
  * template OFF, so on every deployment but the one that sets the seed the
  * roadmap row is still the true sentence, and a page that stated the rule

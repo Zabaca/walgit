@@ -48,7 +48,7 @@ export function presentedCredential(header: string): string | null {
 }
 
 /**
- * The Read Challenge signature a request presents (docs/adr/0013), or `null`.
+ * The Read Challenge signature a request presents (docs/adr/0026), or `null`.
  *
  * Beside `presentedCredential` rather than inside it, because the two split the
  * same header at DIFFERENT colons and both are right. A token is opaque and may

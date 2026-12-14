@@ -221,7 +221,7 @@ export interface Env extends ContainerBindings {
   WALGIT_SIGNER_LISTS?: string
   /**
    * The seed that gives repositories Reader Lists (src/private.ts,
-   * docs/adr/0013) — and the value the Read Challenge's nonce will be derived
+   * docs/adr/0026) — and the value the Read Challenge's nonce will be derived
    * from, which is why it is a seed rather than a flag. Requires
    * `WALGIT_SIGNER_LISTS`: the container refuses to boot without it, because a
    * Reader List on a name anyone may write to protects nothing. Unset by
@@ -847,7 +847,7 @@ export default {
     // `/_walgit/browse` and renders the answer — one round trip, because
     // `op=tree` carries the ref list with it — and a refusal is passed through
     // verbatim, which is what keeps the browse gate the clone gate and not a
-    // second one (docs/adr/0013).
+    // second one (docs/adr/0026).
     //
     // Claimed from `caps.web`, the same field the list and the two documents
     // read, so with `WALGIT_WEB` off the path falls through to the container
@@ -1234,7 +1234,7 @@ export default {
  * The container answers the browse behind the deployment token and then the
  * Read Challenge, so the edge must forward what the reader sent rather than
  * anything of its own: a browse that opened a door the client could not open
- * for itself would be the second authorization model ADR-0013 refuses.
+ * for itself would be the second authorization model ADR-0026 refuses.
  */
 function authorizationOf(request: Request): HeadersInit {
   const authorization = request.headers.get('authorization')

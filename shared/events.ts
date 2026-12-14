@@ -222,7 +222,7 @@ export function authorizeSubscribe(input: {
   watch?: readonly WatchEntry[]
   /**
    * Per-repository read verdicts for the key this subscriber PROVED
-   * (docs/adr/0013), from the container, which is the only half that can
+   * (docs/adr/0026), from the container, which is the only half that can
    * verify a signature.
    *
    * Absent means this deployment gates no reads — every deployment until an
@@ -322,7 +322,7 @@ export function parseWatch(raw: string): Parsed<WatchEntry[]> {
 /**
  * One push, as the push path publishes it.
  *
- * `readersChanged` is the revocation signal (docs/adr/0013): the repositories
+ * `readersChanged` is the revocation signal (docs/adr/0026): the repositories
  * whose `refs/walgit/signers` this push moved, and therefore whose Reader List
  * may no longer name a key that is reading right now. It rides the
  * announcement rather than a second endpoint because it is the same event —

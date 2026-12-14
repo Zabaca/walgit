@@ -383,7 +383,7 @@ describe('the provenance read', () => {
   })
 
   test('a Private repository states its Reader List beside its signers', async () => {
-    // The Reader List is derived and stored on the same Claim (docs/adr/0013),
+    // The Reader List is derived and stored on the same Claim (docs/adr/0026),
     // so it reaches the Provenance Read the same way the signers do — one
     // field, one route, no second document to go and read.
     const private_ = { ...claimed, readers: ['SHA256:' + 'C'.repeat(43)] }

@@ -53,7 +53,7 @@ that is not against a real bucket are all printed rather than assumed.
 
 ## Scenario 10 and the credential helper
 
-Scenario 10 proves a Private repository end to end (ADR-0013): a stranger is
+Scenario 10 proves a Private repository end to end (ADR-0026): a stranger is
 refused, the Signer and a listed reader clone with nothing typed, a revoked
 reader is refused by the same command, and removing the `readers` file opens it
 again. The client is the real `agentgit credential` helper rather than anything
@@ -217,7 +217,7 @@ absence of the opposite: a deployment with ownership on and no
 "ownership is off".
 
 `--expect-private` is the third assertion, about the rung above ownership
-(`docs/adr/0013`): *this origin enforces Reader Lists*. It claims a free name,
+(`docs/adr/0026`): *this origin enforces Reader Lists*. It claims a free name,
 writes an empty `readers` file beside the `signers` one, and then requires the
 repository to refuse an uncredentialed fetch with a **401 carrying the nonce
 `/_walgit/challenge` publishes** — a body that names the credential helper and

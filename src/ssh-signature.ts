@@ -3,7 +3,7 @@
  *
  * walgit verifies SSH signatures in two places now — a Push Certificate
  * (namespace `git`, docs/adr/0011) and a Read Challenge (namespace
- * `walgit-read`, docs/adr/0013) — and they are the same subprocess with the
+ * `walgit-read`, docs/adr/0026) — and they are the same subprocess with the
  * same three awkward details: the signature must be a FILE (`-s` takes no
  * `-`), the signed bytes go on stdin so they never reach the disk or the
  * process table, and the verdict is the exit status while the key is only
@@ -58,7 +58,7 @@ export function checkNovalidate(namespace: string, body: string, signature: stri
 
 /**
  * The Read Challenge's verifier: did somebody sign this nonce with a key, and
- * which one (docs/adr/0013)?
+ * which one (docs/adr/0026)?
  *
  * The namespace is the whole security property of the pair. `ssh-keygen` binds
  * it into the signed bytes, so a signature made for a read cannot be replayed

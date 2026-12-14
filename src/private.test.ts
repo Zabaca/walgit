@@ -1,6 +1,6 @@
 /**
  * The Private flag: a seed, and the one pairing the container refuses to boot
- * without (docs/adr/0013).
+ * without (docs/adr/0026).
  *
  * Tested at the same seam as every other policy read in this package — a pure
  * function over a literal environment — because the container reads
@@ -63,7 +63,7 @@ describe('the boot refusal', () => {
 })
 
 /**
- * The Read Challenge's nonce (docs/adr/0013).
+ * The Read Challenge's nonce (docs/adr/0026).
  *
  * The expected values are not recomputed the way the code computes them: they
  * come from `openssl dgst -sha256 -hmac read-seed` over the window number,

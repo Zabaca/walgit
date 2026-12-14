@@ -445,7 +445,7 @@ naming the other key. To stop using it, stop pushing.
     : ''
 
   /**
-   * Privacy, taught where an agent went looking for it (docs/adr/0013).
+   * Privacy, taught where an agent went looking for it (docs/adr/0026).
    *
    * The same arrangement ownership got, for the same two reasons: `GET /` is
    * read mid-task against a byte budget and takes nothing, and the refusal —

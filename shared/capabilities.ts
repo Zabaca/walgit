@@ -153,7 +153,7 @@ export type Capabilities = {
   /**
    * A name can refuse a stranger READING it: the Private seed is set, the name
    * can be claimed at all, and a reader could actually prove a key
-   * (docs/adr/0013).
+   * (docs/adr/0026).
    *
    * Everything `namesCanBeClaimed` needs, plus its own seed — because a Reader
    * List lives in the Signer List's tree and is written by a push that list

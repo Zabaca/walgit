@@ -113,7 +113,7 @@ export const REFS_PATH = '/_walgit/refs'
 export const PROVENANCE_PATH = '/_walgit/provenance'
 
 /**
- * The Read Challenge's nonce (docs/adr/0013).
+ * The Read Challenge's nonce (docs/adr/0026).
  *
  * Unauthenticated on purpose, and the one endpoint that has to be: it is what a
  * credential for a Private repository is built FROM, so a reader that had to
@@ -130,13 +130,13 @@ export const CHALLENGE_PATH = '/_walgit/challenge'
 
 /**
  * Whether one presented credential may read each of several repositories
- * (docs/adr/0013).
+ * (docs/adr/0026).
  *
  * The Worker gates the event stream and cannot spawn `ssh-keygen`, so it asks
  * the half that can: it POSTs `{ credential, repos }` and is answered
  * `{ verdicts: { <repo>: boolean } }`. A second verifier at the edge — an SSH
  * signature parser over WebCrypto — would have to agree with `ssh-keygen`
- * forever, which is the second authorization model ADR-0013 refuses.
+ * forever, which is the second authorization model ADR-0026 refuses.
  *
  * Authenticated like Announce rather than by `INTERNAL_HEADER`: it is the
  * mirror of that call, the same secret proves the same "this is walgit's own

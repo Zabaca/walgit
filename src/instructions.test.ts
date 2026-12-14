@@ -358,7 +358,7 @@ describe('the terse document never explains how to hold a name', () => {
 
   /**
    * Private is the capability this page deliberately does not take
-   * (docs/adr/0013).
+   * (docs/adr/0026).
    *
    * There are thirty bytes of headroom, and read gating needs a helper, a
    * config line and an exchange — none of which fit in thirty bytes, and all of

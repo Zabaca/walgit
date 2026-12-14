@@ -203,7 +203,7 @@ export function readPushCertificate(
  * deciding whether they may.
  *
  * The subprocess itself is `src/ssh-signature.ts`, shared with the Read
- * Challenge's verifier (docs/adr/0013) — the same call with a different
+ * Challenge's verifier (docs/adr/0026) — the same call with a different
  * namespace, and `ssh-keygen` binds the namespace into the signed bytes, so the
  * two can never be spent on each other.
  *

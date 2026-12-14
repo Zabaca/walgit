@@ -1,5 +1,5 @@
 /**
- * A Private repository refuses a stranger's clone (docs/adr/0013).
+ * A Private repository refuses a stranger's clone (docs/adr/0026).
  *
  * Tested at `createHttpHandler`, the seam the whole front door already lives
  * behind: routing, the deployment credential and the Private gate are one
@@ -293,7 +293,7 @@ describe('a repository that is not Private', () => {
 })
 
 /**
- * The verdict route: the Worker's half of the same gate (docs/adr/0013).
+ * The verdict route: the Worker's half of the same gate (docs/adr/0026).
  *
  * The edge cannot verify a signature — it has no subprocess — so it forwards
  * the credential a subscriber presented and the repositories it named, and

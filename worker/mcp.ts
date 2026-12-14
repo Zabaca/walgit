@@ -13,7 +13,7 @@
  *     `provenance` both go through the container's `PROVENANCE_PATH`, which is
  *     already placed behind exactly the credential a clone needs and already
  *     applies the Read Challenge for a Private name (`src/http.ts`,
- *     docs/adr/0013). A refusal it makes is forwarded verbatim; the internal
+ *     docs/adr/0026). A refusal it makes is forwarded verbatim; the internal
  *     `REFS_PATH` read that fills in the refs happens ONLY after that refusal
  *     did not come, because it is `INTERNAL_HEADER`-gated and gates nothing
  *     itself.
@@ -30,7 +30,7 @@
  * (docs/adr/0007), the Index is reachable only with the container's object-store
  * credentials (`shared/container-env.ts`), and the gate that decides whether
  * this caller may see them is the container's too. An edge answer would need
- * both a second verifier and a second reader — the two things ADR-0013 and
+ * both a second verifier and a second reader — the two things ADR-0026 and
  * ADR-0007 each refuse. Folding the refs into the provenance response would
  * save the second trip and is a container-route change this one did not make.
  */
@@ -127,7 +127,7 @@ function deps(
         exists: Object.keys(refs).length > 0,
         claimed: claim !== undefined,
         // Presence is the switch, and `[]` is a value — an empty Reader List
-        // means the Signer List reads this and nobody else (docs/adr/0013).
+        // means the Signer List reads this and nobody else (docs/adr/0026).
         private: claim?.readers !== undefined,
         refs,
       }

@@ -525,7 +525,7 @@ describe('the Signer List', () => {
 
   /**
    * The Reader List rides the same Claim to the same compare-and-swap
-   * (docs/adr/0013): one field beside the signers, written by the push that
+   * (docs/adr/0026): one field beside the signers, written by the push that
    * moved the ref, absent when the tree holds no `readers` file.
    */
   test('a push that writes a Reader List records it beside the signers', async () => {

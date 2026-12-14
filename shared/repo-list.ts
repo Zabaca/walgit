@@ -114,7 +114,7 @@ export interface RepoRow {
   liveBytes: number | null
   /** It holds a Signer List, so a stranger's push is refused (docs/adr/0012). */
   claimed: boolean
-  /** It holds a Reader List, so a stranger's read is refused (docs/adr/0013). */
+  /** It holds a Reader List, so a stranger's read is refused (docs/adr/0026). */
   private: boolean
   /** Scheduled for deletion and inside its grace period. */
   deletionPending: boolean

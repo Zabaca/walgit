@@ -75,7 +75,7 @@ describe('containerEnv', () => {
 
   test('the Private seed reaches the container', () => {
     // The Reader List is read in `pre-receive` and the nonce will be derived
-    // inside the container too (docs/adr/0013). A seed that stopped at the
+    // inside the container too (docs/adr/0026). A seed that stopped at the
     // Worker would be a deployment whose documents offer Private repositories
     // and whose push path never records a Reader List.
     expect(containerEnv({ WALGIT_PRIVATE_REPOS: 'read-seed' })).toEqual({

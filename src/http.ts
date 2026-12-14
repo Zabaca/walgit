@@ -218,7 +218,7 @@ export type HttpHandlerDeps = {
    */
   browse?: BrowseReads
   /**
-   * Read gating for Private repositories (docs/adr/0013), or `undefined` for a
+   * Read gating for Private repositories (docs/adr/0026), or `undefined` for a
    * deployment that does none — which is every deployment until an operator
    * sets `WALGIT_PRIVATE_REPOS`.
    *
@@ -693,7 +693,7 @@ function createRouter(deps: HttpHandlerDeps): (req: Request) => Promise<Response
 
   /**
    * Refuse this read, or don't — the Private gate, for all three reads
-   * (docs/adr/0013).
+   * (docs/adr/0026).
    *
    * `null` means serve it. A `Response` is the challenge, and it is a 401
    * carrying the current nonce rather than a 404: answering "no such
@@ -1493,7 +1493,7 @@ function createRouter(deps: HttpHandlerDeps): (req: Request) => Promise<Response
     }
 
     // Read verdicts for the edge, which gates the event stream and cannot
-    // verify a signature itself (docs/adr/0013). Above the deployment
+    // verify a signature itself (docs/adr/0026). Above the deployment
     // credential gate because the caller presents the announce secret rather
     // than a read token, and a 404 rather than a 401 for everyone else, for
     // the same reason every other unroutable path gets one: an endpoint

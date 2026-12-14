@@ -246,7 +246,7 @@ describe('checkSignerList', () => {
 
 /**
  * The Reader List: the same file, the same parser, one difference
- * (docs/adr/0013).
+ * (docs/adr/0026).
  *
  * It is resolved only when the caller asks — the derived copy is maintained
  * while the Private seed is set, exactly as the Claim is maintained while the
@@ -482,7 +482,7 @@ describe('gitListSource', () => {
   })
 
   /**
-   * The order ADR-0013 forces: a Reader List on a name anyone can write to
+   * The order ADR-0026 forces: a Reader List on a name anyone can write to
    * protects nothing, because the next stranger's push adds themselves to it.
    * So privacy requires a Signer List, and `readers` beside no `signers` is
    * refused as an unreadable list — on any repository, claimed or not.

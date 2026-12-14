@@ -390,7 +390,7 @@ export async function browseResponse(
   if (answer.status >= 400) {
     // Verbatim, and that includes the two `WWW-Authenticate` lines a Private
     // repository is refused with: the browse gate IS the clone gate
-    // (ADR-0013), and rewriting the refusal here would be a second one.
+    // (ADR-0026), and rewriting the refusal here would be a second one.
     const headers: Record<string, string> = {
       'content-type': answer.contentType || 'text/plain; charset=utf-8',
       'cache-control': 'no-store',

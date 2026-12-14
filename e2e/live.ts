@@ -15,7 +15,7 @@
  * What it proves instead is the one thing no test in the package can:
  * **`--origin` says a DEPLOYMENT has ownership — or privacy — turned on.**
  * `WALGIT_SIGNER_LISTS` and `WALGIT_PRIVATE_REPOS` are instance configuration
- * (docs/adr/0012 and 0013), so only a request to the running service can tell
+ * (docs/adr/0012 and 0026), so only a request to the running service can tell
  * you a variable reached the container, that the seed it derives from is there
  * to sign against, and that a stranger is refused over the public network
  * rather than in a test's imagination.
@@ -38,7 +38,7 @@
  *     signed push from a key nothing knows lands too, and `/llms.txt` says in
  *     its own words that this host keeps no list of allowed signers.
  *
- * The third is about the rung above it (docs/adr/0013), and is what says
+ * The third is about the rung above it (docs/adr/0026), and is what says
  * `WALGIT_PRIVATE_REPOS` reached a deployment:
  *
  *   - `--expect-private` — **this origin enforces Reader Lists.** Claims a free

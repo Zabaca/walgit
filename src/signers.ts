@@ -130,14 +130,14 @@ export type ListFile =
        * load-bearing: a missing `signers` is a refusal, while a missing
        * `readers` is the ordinary answer — presence is the switch, so a
        * repository without the file is world-readable rather than broken
-       * (docs/adr/0013).
+       * (docs/adr/0026).
        */
       absent: boolean
     }
 
 /**
  * Which of the two lists a tree holds — the keys that may PUSH to this name,
- * and the keys that may READ it (docs/adr/0013).
+ * and the keys that may READ it (docs/adr/0026).
  *
  * Both live in the same commit on `refs/walgit/signers`, which is what lets a
  * Reader List inherit everything ownership already bought: writing it is a
@@ -149,7 +149,7 @@ export type ListName = 'signers' | 'readers'
 
 /**
  * Read one of a tree's key lists out of the commit a push points the list ref
- * at — `signers`, and `readers` beside it (docs/adr/0013).
+ * at — `signers`, and `readers` beside it (docs/adr/0026).
  *
  * Injected rather than called directly so every decision above it is testable
  * without a repository, a subprocess or a running git — the same seam
@@ -317,7 +317,7 @@ export type SignerListVerdict =
       /**
        * The Reader List this push writes, or `null` when the tree holds no
        * `readers` file — and `null` too whenever the caller did not ask for one,
-       * which is every deployment without the Private seed (docs/adr/0013).
+       * which is every deployment without the Private seed (docs/adr/0026).
        *
        * `[]` is a value and not an absence: an empty Reader List is valid, and
        * it means "private, and only the Signers read it". Collapsing the two
@@ -382,7 +382,7 @@ export function checkSignerList(
   }
 
   // The Reader List, read out of the SAME commit and only after the Signer List
-  // resolved. The order is the rule ADR-0013 states: a Reader List on a name
+  // resolved. The order is the rule ADR-0026 states: a Reader List on a name
   // anyone can write to protects nothing, because the next stranger's push can
   // add themselves to it — so `readers` beside no readable `signers` is refused
   // as an unreadable list, which is exactly what the failure above already
@@ -413,7 +413,7 @@ function readReaders(
   }
   const parsed = parseKeyList(file.text)
   // An empty Reader List is valid, unlike an empty Signer List: it loses
-  // nothing, because Signers read without being listed (docs/adr/0013).
+  // nothing, because Signers read without being listed (docs/adr/0026).
   if (!parsed.ok) return refuse(repoId, 'unreadable-list', badLine(parsed), 'readers')
   return parsed.fingerprints
 }

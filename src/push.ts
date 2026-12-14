@@ -150,7 +150,7 @@ export interface PreReceiveContext {
   /**
    * The Reader List this push writes, already resolved by the hook, or `null`
    * when the tree holds no `readers` file — and `null` too on any deployment
-   * without the Private seed, which never reads one (docs/adr/0013).
+   * without the Private seed, which never reads one (docs/adr/0026).
    *
    * Optional for the reason `signerList` is, and empty is NOT null: `[]` is a
    * Reader List naming nobody, which is valid and means the Signers read this

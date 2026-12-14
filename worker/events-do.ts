@@ -57,7 +57,7 @@ import { type ContainerBindings, containerFor } from './container-binding'
 export interface EventsEnv extends ContainerBindings {
   /**
    * The announce secret, presented to the container when this object asks
-   * whether a subscriber may read what it watches (docs/adr/0013).
+   * whether a subscriber may read what it watches (docs/adr/0026).
    */
   WALGIT_EVENTS_TOKEN?: string
   /**
@@ -157,7 +157,7 @@ export class WalgitEvents extends DurableObject<EventsEnv> {
       // its token was revoked, whichever way the news arrived.
       await this.closeRevokedWatching(parsed.value.events)
       const delivered = this.broadcast(parsed.value.events)
-      // A socket that outlives a revocation is a leak (docs/adr/0013), so the
+      // A socket that outlives a revocation is a leak (docs/adr/0026), so the
       // sockets reading on the strength of the Reader List this push replaced
       // are re-judged before the announcement is acknowledged — the push path
       // bounds its own wait, and a revocation deferred to a timer is one that
@@ -223,7 +223,7 @@ export class WalgitEvents extends DurableObject<EventsEnv> {
     // The credential is presented at the upgrade and the repositories are
     // named later, in a `watch` message — so it is kept on the socket, which
     // is the one thing that survives hibernation. Kept VERBATIM and never
-    // judged here: what it proves is the container's answer (docs/adr/0013),
+    // judged here: what it proves is the container's answer (docs/adr/0026),
     // and this object still makes no decision.
     server.serializeAttachment({
       credential: authorization,
@@ -686,7 +686,7 @@ const UNCOUNTED_SOURCE = 'uncounted'
 function readSubscription(ws: WebSocket): Subscription {
   try {
     const attachment = ws.deserializeAttachment() as unknown
-    // A bare array is the pre-0013 attachment, still on any socket that was
+    // A bare array is the pre-0026 attachment, still on any socket that was
     // hibernating across the deploy that shipped this. Read as a watch with no
     // credential — which, on a Private deployment, is an unproven reader.
     if (Array.isArray(attachment)) return { credential: null, watch: attachment as WatchEntry[] }

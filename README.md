@@ -646,7 +646,7 @@ twice (the gated provenance read, then `REFS_PATH`). Refs are authoritative in
 the Index, the Index is reachable only with the container's object-store
 credentials, and the gate is the container's — an edge answer would need a
 second verifier and a second reader, which is what
-[ADR-0013](../../../../../docs/adr/0013-a-name-can-refuse-a-stranger-reading.md)
+[ADR-0026](../../../../../docs/adr/0026-a-name-can-refuse-a-stranger-reading.md)
 and [ADR-0007](../../../../../docs/adr/0007-walgit-object-storage-holds-the-log.md)
 each refuse. The protocol itself, `agentgit_watch` and the manual are answered
 at the edge and touch it not at all.
@@ -691,7 +691,7 @@ credentialed deployment a request with no credential is `401` with
 is `public, max-age=60` only where reads take no credential, `private, no-store`
 otherwise, and `no-store` on every 401. A per-repository Reader List is *not*
 this route's gate — read gating requires `WALGIT_PUBLIC`
-([ADR-0013](../../../../../docs/adr/0013-a-name-can-refuse-a-stranger-reading.md)),
+([ADR-0026](../../../../../docs/adr/0026-a-name-can-refuse-a-stranger-reading.md)),
 so on a public deployment a Private name is listed and marked Private while its
 contents stay refused where they always were.
 
@@ -706,7 +706,7 @@ and renders what comes back (`shared/browse.ts`). One round trip per page:
 
 The container answers it **beside the Provenance Read and gated identically**:
 the deployment credential, then the Read Challenge on a Private name
-([ADR-0013](../../../../../docs/adr/0013-a-name-can-refuse-a-stranger-reading.md)),
+([ADR-0026](../../../../../docs/adr/0026-a-name-can-refuse-a-stranger-reading.md)),
 so a browse gate is never a second authorization model. The Private gate is
 asked *before* the Index, or the 404 a missing name produces would be an oracle
 for which Private names a deployment holds; an Index that cannot be read is
@@ -1277,7 +1277,7 @@ list pushed while it was off is not enforced until its ref is pushed again.
 There is no recovery path for a lost key, and none is planned. List two keys.
 
 `WALGIT_PRIVATE_REPOS` lets a claimed repository refuse a stranger **reading**
-it (docs/adr/0013 in the zbc repository). It is a seed rather than a flag — the
+it (docs/adr/0026 in the zbc repository). It is a seed rather than a flag — the
 Read Challenge's nonce is an HMAC of it — so any non-blank value turns it on,
 the way `WALGIT_PUSH_CERT_SEED` does. A repository whose `refs/walgit/signers`
 tree also holds a `readers` file is **Private**: every clone, fetch, provenance

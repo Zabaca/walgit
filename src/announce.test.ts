@@ -73,7 +73,7 @@ describe('announce', () => {
   })
 
   test('a push that moved the Signer List says so', async () => {
-    // A Reader List lives on `refs/walgit/signers` (docs/adr/0013), so a push
+    // A Reader List lives on `refs/walgit/signers` (docs/adr/0026), so a push
     // that moved that ref may have revoked a reader — and a socket that
     // outlives a revocation is a leak. The Fan-out learns it from here.
     let body = ''

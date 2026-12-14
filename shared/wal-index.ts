@@ -196,7 +196,7 @@ export interface Claim {
    */
   signers: string[]
   /**
-   * The keys the repository lets READ it — its Reader List (docs/adr/0013) —
+   * The keys the repository lets READ it — its Reader List (docs/adr/0026) —
    * as `parseKeyList` read the `readers` file beside `signers` in the same
    * commit. Absent when that file is absent, which is every repository until
    * someone writes one: presence is the switch, so there is no `private`

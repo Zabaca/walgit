@@ -72,7 +72,7 @@ export interface StatusFacts {
   exists: boolean
   /** It holds a Signer List, so a stranger's push is refused (docs/adr/0012). */
   claimed: boolean
-  /** It holds a Reader List, so a stranger's read is refused (docs/adr/0013). */
+  /** It holds a Reader List, so a stranger's read is refused (docs/adr/0026). */
   private: boolean
   /** Ref name → sha, as the Index holds it. */
   refs: Record<string, string>

@@ -132,7 +132,7 @@ describe('the two strengths of the gate', () => {
   })
 
   /**
-   * Private is ownership spent (docs/adr/0013): there is nobody to be private
+   * Private is ownership spent (docs/adr/0026): there is nobody to be private
    * from until a name has an owner, and a Reader List on a name anyone can
    * write to protects nothing. So the third strength is its own seed AND
    * everything claiming a name needs.

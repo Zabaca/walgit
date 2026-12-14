@@ -3,7 +3,7 @@
  *
  * A claimed repository may carry a **Reader List** — fingerprints in a file
  * called `readers`, beside `signers` on the same `refs/walgit/signers` commit
- * (docs/adr/0013). This module owns only the deployment question: *is this
+ * (docs/adr/0026). This module owns only the deployment question: *is this
  * host doing that at all*. Reading the file is `src/signers.ts`'s, and gating a
  * read on it is a later slice — nothing here refuses anything to anyone.
  *
@@ -177,7 +177,7 @@ export function readAllowed({ enabled, claim, presented }: ReadRequest): boolean
  */
 export function renderReadChallenge(origin: string): string {
   return [
-    'walgit: this repository is Private (docs/adr/0013).',
+    'walgit: this repository is Private (docs/adr/0026).',
     '',
     'It carries a Reader List — the keys it lets read it — so every clone, fetch',
     'and provenance read is refused until one of those keys, or one of its',

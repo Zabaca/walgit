@@ -382,7 +382,7 @@ describe('the section that teaches a name can be held', () => {
 })
 
 /**
- * Keeping a name private, taught here and nowhere else (docs/adr/0013).
+ * Keeping a name private, taught here and nowhere else (docs/adr/0026).
  *
  * The same arrangement ownership got, for the same reasons: `GET /` is three
  * bytes under its budget and takes nothing, the refusal teaches whoever hit it,

@@ -84,7 +84,7 @@ export function flagEnabled(raw: string | undefined): boolean {
  * capability that seed IS".
  *
  * walgit has two of them — the push-certificate nonce seed (docs/adr/0011) and
- * the Private one the Read Challenge's nonce is derived from (docs/adr/0013) —
+ * the Private one the Read Challenge's nonce is derived from (docs/adr/0026) —
  * and they must not acquire two readings of "unset". Blank collapses to unset
  * for the reason a limit's blank does: a variable cleared to an empty string is
  * a capability turned off, not one seeded with nothing. git would take `""` as

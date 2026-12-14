@@ -87,7 +87,7 @@ export async function announce(
 ): Promise<boolean> {
   const events = eventsFromChanges(repoId, changes, merged)
   if (events.length === 0) return false
-  // A Reader List lives on the Signer List's ref (docs/adr/0013), so a push
+  // A Reader List lives on the Signer List's ref (docs/adr/0026), so a push
   // that moved it may have revoked a reader whose socket is open right now.
   // Named here, where what the push touched is known, rather than re-derived
   // at the edge from a ref name the Fan-out would have to learn the meaning of.

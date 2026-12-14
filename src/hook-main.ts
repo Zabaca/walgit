@@ -221,7 +221,7 @@ async function main(): Promise<number> {
     //
     // The Reader List rides the same reading, and only where the deployment
     // sets the Private seed: the derived copy is maintained under that flag as
-    // the Claim is maintained under this one (docs/adr/0013). A deployment not
+    // the Claim is maintained under this one (docs/adr/0026). A deployment not
     // doing Private repositories never reads `readers`, so it never refuses a
     // push over a file it would do nothing with.
     let signerList: string[] | null = null

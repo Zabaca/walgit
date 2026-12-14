@@ -372,7 +372,7 @@ function publicClaim(caps: Capabilities): string {
 
 /**
  * Private, as a rule of the host rather than a row in what is missing
- * (docs/adr/0013).
+ * (docs/adr/0026).
  *
  * The roadmap has carried a `Private` row since ownership was designed, saying
  * *"after ownership"* and then *"unblocked, unplanned"*. This is where that
