@@ -250,7 +250,7 @@ _Avoid_: API key, access token (too general), PAT, session
 _Disambiguate_: the **admin token** is `WALGIT_HTTP_TOKENS`, which reads and writes everything and still does; a Scoped Token never reaches past its claim. Neither is a Read Challenge, which proves a key rather than presenting a grant; both use the one `Authorization` header, so a Scoped Token cannot open a Private repository.
 
 **Issuer**:
-Whoever holds the private key and mints Scoped Tokens — the first is Fredrin. Outside walgit by construction. `walgit token mint` is an operator's tool for testing and docs, not the issuer.
+Whoever holds the private key and mints Scoped Tokens: the first is one consumer's own service. Outside walgit by construction. `walgit token mint` is an operator's tool for testing and docs, not the issuer.
 _Avoid_: auth server, IdP
 
 **Scope**:
