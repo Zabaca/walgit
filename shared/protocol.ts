@@ -67,6 +67,14 @@ export const INTERNAL_HEADER = 'x-walgit-internal'
  */
 export const REFUSE_ENV = 'WALGIT_REFUSE'
 
+/**
+ * `1` when the request's credential may move protected branches
+ * (docs/adr/0031), carried to `pre-receive` the way `REFUSE_ENV` is: decided per
+ * request by whoever verified the credential, and never taken from the
+ * process's own environment. Absent means it may not.
+ */
+export const MOVE_PROTECTED_ENV = 'WALGIT_MOVE_PROTECTED'
+
 /** Stripped before the response leaves the Worker — internal, not protocol. */
 export const INTERNAL_HEADERS = [SERVED_HEADER, REJECT_HEADER, COLD_HEADER] as const
 

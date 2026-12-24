@@ -115,6 +115,9 @@ export const CONTAINER_ENV = [
   'WALGIT_MERGE',
   // Whether a squash merge's commit names who asked for it (src/merge.ts).
   'WALGIT_MERGE_REQUESTED_BY',
+  // Protected branches (docs/adr/0031). The rule is held in `pre-receive` and
+  // the merge route, both the container's.
+  'WALGIT_PROTECTED_BRANCHES',
   // The admin routes (`src/admin.ts`). A plain flag: the routes and the Index
   // writes they make are the container's, so it is the container that must know.
   'WALGIT_ADMIN',

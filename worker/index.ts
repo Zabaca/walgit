@@ -285,6 +285,12 @@ export interface Env extends ContainerBindings {
    */
   WALGIT_MERGE_REQUESTED_BY?: string
   /**
+   * `<repository>:<branch>` entries whose branches only the admin credential, or
+   * a scoped token that says so, may create, move or delete (docs/adr/0031).
+   * Off unless set. Only forwarded: the rule is held in the container.
+   */
+  WALGIT_PROTECTED_BRANCHES?: string
+  /**
    * The admin routes (`src/admin.ts`): create, delete, usage and token
    * revocation for a server holding the admin credential. Off unless set, and
    * then they do not exist. Only forwarded: the routes are the container's.

@@ -14,6 +14,7 @@ import * as path from 'node:path'
 
 import { main, parseArgs } from './cli'
 import { walKey } from '../shared/keys'
+import { verifyScopedToken } from '../shared/scoped-token'
 import { FileStore } from './store'
 import { ulid } from '../shared/ulid'
 import { verifyRepo } from './verify'
@@ -431,5 +432,34 @@ describe('walgit expire', () => {
     expect(await main(['expire', repoId, '--after', '24', '--collect-only', '--yes'], env)).toBe(0)
     expect(out.join('\n')).toContain('next full sweep')
     expect((await loadIndex(store, repoId)).index.deletion).toBeUndefined()
+  })
+})
+
+describe('token mint --move-protected', () => {
+  async function mint(...flags: string[]) {
+    const key = path.join(scratch, `issuer-${(counter += 1)}.pem`)
+    expect(await main(['token', 'keygen', '--out', key], env)).toBe(0)
+    expect(await main(['token', 'public-key', '--key', key], env)).toBe(0)
+    const publicKey = out.at(-1)!
+    const code = await main(['token', 'mint', '--key', key, '--repo', 'alpha', ...flags], env)
+    return { code, printed: out.at(-1)!, publicKey }
+  }
+
+  test('mints a write token that may move protected branches, and only when asked', async () => {
+    for (const [flags, granted] of [
+      [['--mode', 'write', '--move-protected'], true],
+      [['--mode', 'write'], undefined],
+    ] as const) {
+      const { code, printed, publicKey } = await mint(...flags)
+      expect(code).toBe(0)
+      const result = await verifyScopedToken(printed, publicKey)
+      expect(result.ok && result.claims.move_protected).toBe(granted as true | undefined)
+    }
+  })
+
+  test('refuses it on a read token, which could not push at all', async () => {
+    const { code, printed } = await mint('--mode', 'read', '--move-protected')
+    expect(code).toBe(2)
+    expect(printed).toContain('--move-protected needs --mode write')
   })
 })

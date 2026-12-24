@@ -36,6 +36,7 @@ import { publishUploadPackAtBoot } from './edge-refs'
 import { configuredClaimedExpiryMs, configuredExpiryMs, expireRepos } from './expire'
 import { createHttpHandler, type SweepOptions } from './http'
 import { privateReposConfigError, privateReposEnabled, privateReposSeed } from './private'
+import { protectedBranchesFrom } from './protected-branches'
 import { gitAncestry, isProposalRef, listProposals } from './proposals'
 import { type ResolvedRepo, resolveRepo } from './repo'
 import { sshReadVerifier } from './ssh-signature'
@@ -158,6 +159,14 @@ const privateSeed = privateReposEnabled(process.env) ? privateReposSeed(process.
 const tokenKeysError = tokenPublicKeysConfigError(process.env.WALGIT_TOKEN_PUBLIC_KEYS)
 if (tokenKeysError) console.error(tokenKeysError)
 
+/**
+ * Protected branches (docs/adr/0031). A malformed value is said here, loudly,
+ * and is not fatal: it protects more than it meant (`src/protected-branches.ts`),
+ * so nothing that was to be protected is open, and every read still answers.
+ */
+const protectedBranches = protectedBranchesFrom(process.env.WALGIT_PROTECTED_BRANCHES)
+for (const error of protectedBranches?.errors ?? []) console.error(error)
+
 const store = storeFromEnv()
 if (!store) {
   // Warned, not fatal: reads still work off the local cache, and a push is
@@ -224,6 +233,7 @@ console.log(
         ? `${caps.maxNewReposPerSource ?? '-'} repos/${caps.maxPushesPerSource ?? '-'} pushes/${caps.maxPushBytesPerSource ?? '-'} bytes per ${caps.rateWindowSeconds}s`
         : 'off'
     } ` +
+    (protectedBranches ? `protected=${protectedBranches.summary} ` : '') +
     `store=${store ? 'configured' : 'MISSING'}`,
 )
 
@@ -331,6 +341,7 @@ try {
             syncRepo: (repo) => syncRepo(store, repo),
             signerLists: signerListsEnabled(),
             recordRequester: flagEnabled(process.env.WALGIT_MERGE_REQUESTED_BY),
+            protectedBranches,
           })
         : undefined,
     // Only when there is both a log to sweep and a window to sweep by. An

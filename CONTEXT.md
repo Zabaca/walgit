@@ -245,7 +245,7 @@ _Disambiguate_: not **Merged**, which is a Proposal's derived state; a Host Merg
 ## Scoped tokens (ADR-0021)
 
 **Scoped Token**:
-A credential for exactly one repository, minted by somebody else: a compact JWT signed with Ed25519 (`alg: EdDSA`) whose claims are `repo` (an exact repository id — never a prefix or a pattern), `mode` (`read` or `write`), `exp` and `iat` (both required) and optionally `sub` (the tenant). The **Issuer** holds the private key; walgit holds only the public keys, in `WALGIT_TOKEN_PUBLIC_KEYS`, so it can verify a token and never make one. Presented where any token is (the Basic-auth password or `Bearer`), verified at the edge before the container wakes and again in the container. Valid only for its repository on every surface — smart HTTP, the web view, the Provenance Read, Proposals, a Watch, every MCP tool call — and the repository list shows it that one name. Anywhere else it is refused with 403, even where an anonymous request is served. A `write` token may create its repository on first push; a `read` token is refused at `git-receive-pack`. Off unless the keys are set.
+A credential for exactly one repository, minted by somebody else: a compact JWT signed with Ed25519 (`alg: EdDSA`) whose claims are `repo` (an exact repository id, never a prefix or a pattern), `mode` (`read` or `write`), `exp` and `iat` (both required) and optionally `sub` (the tenant) and `move_protected` (see **Protected Branch**). The **Issuer** holds the private key; walgit holds only the public keys, in `WALGIT_TOKEN_PUBLIC_KEYS`, so it can verify a token and never make one. Presented where any token is (the Basic-auth password or `Bearer`), verified at the edge before the container wakes and again in the container. Valid only for its repository on every surface (smart HTTP, the web view, the Provenance Read, Proposals, a Watch, every MCP tool call), and the repository list shows it that one name. Anywhere else it is refused with 403, even where an anonymous request is served. A `write` token may create its repository on first push; a `read` token is refused at `git-receive-pack`. Off unless the keys are set.
 _Avoid_: API key, access token (too general), PAT, session
 _Disambiguate_: the **admin token** is `WALGIT_HTTP_TOKENS`, which reads and writes everything and still does; a Scoped Token never reaches past its claim. Neither is a Read Challenge, which proves a key rather than presenting a grant; both use the one `Authorization` header, so a Scoped Token cannot open a Private repository.
 
@@ -267,6 +267,13 @@ _Avoid_: management API, control plane
 **Seed**:
 The first commit an Admin Route create may carry: files, a message, an author and a branch. It is built in a scratch repository and **pushed**, so the hooks judge it as they judge any push — never written into the Index directly.
 _Avoid_: template, import
+
+## Protected branches (ADR-0031)
+
+**Protected Branch**:
+A branch that only the admin token, or a **Scoped Token** carrying the `move_protected` claim, may create, move, force or delete. Named per repository by the deployment, exact names only (`WALGIT_PROTECTED_BRANCHES`, `<repository>:<branch>`), and off unless set. Held in `pre-receive`, so a push of several refs with one protected is refused whole, and by the **Host Merge** route, which is a push the host makes. It protects a branch from moving, not its repository from being deleted by whoever administers it. A setting that cannot be read protects more than it names, never less.
+_Avoid_: locked branch, branch rules, branch permissions (there is one rule and one permission)
+_Disambiguate_: not **The gate**, which is per repository and judges a Push Certificate's key; and not append-only, which is per deployment and binds every credential.
 
 ## The MCP endpoint
 

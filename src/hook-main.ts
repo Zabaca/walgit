@@ -19,7 +19,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 
 import { capabilitiesFrom } from '../shared/capabilities'
-import { HOOK_FAULT_PREFIX, REFUSE_ENV, ZERO_OID } from '../shared/protocol'
+import { HOOK_FAULT_PREFIX, MOVE_PROTECTED_ENV, REFUSE_ENV, ZERO_OID } from '../shared/protocol'
 import { detachedStdio } from './detached-log'
 import { publishConfigFromEnv } from './announce'
 import { appendOnlyEnabled, checkAppendOnly } from './append-only'
@@ -27,6 +27,7 @@ import { configuredThreshold, isCompactionDue } from './compact'
 import { checkSize, limitsEnforced, limitsOf, liveBytes } from './limits'
 import { clearPending, invocationId, markConsumed, readPending, sweepPending } from './pending'
 import { privateReposEnabled } from './private'
+import { protectedBranchesFrom, protectedRefusal } from './protected-branches'
 import {
   checkProposalRefs,
   gitAncestry,
@@ -172,6 +173,29 @@ async function main(): Promise<number> {
       )
       if (!verdict.ok) {
         process.stderr.write(`${verdict.message}\n`)
+        return 1
+      }
+    }
+
+    // Protected branches (docs/adr/0031): may this credential move these refs
+    // at all. Beside the ownership gate because it too is about who is pushing
+    // rather than what, and before the upload for the same reason. Unlike that
+    // gate it is NOT asked again at the publish: a Signer List is read from the
+    // Index and can change while the pack uploads, whereas both inputs here are
+    // fixed for the life of the push (this process's environment, and the
+    // credential of the request the handler already judged).
+    if (process.env[MOVE_PROTECTED_ENV] !== '1') {
+      const protectedBranches = protectedBranchesFrom(process.env.WALGIT_PROTECTED_BRANCHES)
+      const refusal =
+        protectedBranches &&
+        protectedRefusal(
+          protectedBranches,
+          repoId,
+          changes.map((change) => change.ref),
+          'Nothing in this push was applied. Push a branch of your own instead: git push <remote> HEAD:refs/heads/<your-branch>',
+        )
+      if (refusal) {
+        process.stderr.write(`${refusal}\n`)
         return 1
       }
     }

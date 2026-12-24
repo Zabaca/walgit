@@ -63,6 +63,37 @@ describe('verifyScopedToken', () => {
     })
   })
 
+  test('grants move_protected to a write token that says true, and to nothing else', async () => {
+    const claimsOf = async (payload: Record<string, unknown>) => {
+      const token = await mintScopedToken(issuer.privateKey, {
+        ...claims(),
+        ...payload,
+      } as ScopedClaims)
+      const result = await verifyScopedToken(token, issuer.publicKey, NOW_MS)
+      return result.ok ? result.claims : result.reason
+    }
+
+    expect(await claimsOf({ move_protected: true })).toEqual(claims({ move_protected: true }))
+    for (const value of [false, 'true', 1, null]) {
+      expect(await claimsOf({ move_protected: value })).toEqual(claims())
+    }
+    expect(await claimsOf({ mode: 'read', move_protected: true })).toEqual(claims({ mode: 'read' }))
+  })
+
+  // What lets a key carry a claim before the servers that read it: a claim a
+  // verifier does not know is ignored, not refused.
+  test('ignores a claim it does not know', async () => {
+    const token = await mintScopedToken(issuer.privateKey, {
+      ...claims(),
+      something_newer: true,
+    } as ScopedClaims)
+
+    expect(await verifyScopedToken(token, issuer.publicKey, NOW_MS)).toEqual({
+      ok: true,
+      claims: claims(),
+    })
+  })
+
   test('accepts a token signed by any configured key, so a key can rotate', async () => {
     const token = await mint({}, stranger.privateKey)
     const result = await verifyScopedToken(

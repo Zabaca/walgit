@@ -30,6 +30,7 @@ import {
   scopeRefusal,
   scopeTargetOf,
   scopedAccessOf,
+  type ScopedAccess,
   type ScopedClaims,
 } from '../shared/scoped-token'
 import {
@@ -46,6 +47,7 @@ import {
   READ_CHALLENGE_SCHEME,
   READ_VERDICT_PATH,
   REFS_PATH,
+  MOVE_PROTECTED_ENV,
   REFUSE_ENV,
   REJECT_HEADER,
   SERVED_HEADER,
@@ -1399,12 +1401,26 @@ function createRouter(deps: HttpHandlerDeps): (req: Request) => Promise<Response
     }
   }
 
+  /**
+   * May this request's credential create, move or delete a protected branch
+   * (docs/adr/0031)? A scoped token that says so (the gate above has already
+   * held it to its own repository and to its mode), or the deployment
+   * credential. Asked of the credential itself and not of "got past the gate",
+   * which on a public deployment an anonymous request does.
+   */
+  function mayMoveProtected(request: Request, scoped: ScopedAccess): boolean {
+    return scoped.kind === 'scoped'
+      ? scoped.claims.move_protected === true
+      : authorizedBy(request.headers.get('authorization'), deps.tokens)
+  }
+
   /** One merge request, already authenticated. */
   async function merge(
     ops: MergeOps,
     request: Request,
     url: URL,
     claims: ScopedClaims | null,
+    mayMove: boolean,
   ): Promise<Response> {
     let resolved: ResolvedRepo
     try {
@@ -1444,6 +1460,7 @@ function createRouter(deps: HttpHandlerDeps): (req: Request) => Promise<Response
     try {
       result = await ops.merge(resolved, parsed.request, {
         requestedBy: claims ? (claims.sub ?? `token for ${claims.repo}`) : 'admin credential',
+        mayMoveProtected: mayMove,
       })
     } catch (err) {
       // The store or the Cache. Nothing moved: every way a merge moves a ref
@@ -1703,7 +1720,13 @@ function createRouter(deps: HttpHandlerDeps): (req: Request) => Promise<Response
       const offered = (deps.capabilities ?? ADVERTISES_NOTHING).merge
       if (!offered || !deps.merge) return NOT_FOUND()
       if (request.method !== 'POST') return NOT_FOUND()
-      return merge(deps.merge, request, url, scoped.kind === 'scoped' ? scoped.claims : null)
+      return merge(
+        deps.merge,
+        request,
+        url,
+        scoped.kind === 'scoped' ? scoped.claims : null,
+        mayMoveProtected(request, scoped),
+      )
     }
 
     // What Proposals a repository holds (docs/adr/0018). Beside the provenance
@@ -1901,11 +1924,17 @@ function createRouter(deps: HttpHandlerDeps): (req: Request) => Promise<Response
       }
     }
 
+    // What `pre-receive` is told about this request: the refusal above, and
+    // whether its credential may move protected branches.
+    const env = {
+      ...(refusal ? { [REFUSE_ENV]: refusal } : {}),
+      ...(mayMoveProtected(request, scoped) ? { [MOVE_PROTECTED_ENV]: '1' } : {}),
+    }
     return deps.runBackend({
       repo,
       pathInfo: url.pathname,
       request,
-      ...(refusal ? { env: { [REFUSE_ENV]: refusal } } : {}),
+      ...(Object.keys(env).length > 0 ? { env } : {}),
     })
   }
 }
@@ -1997,6 +2026,8 @@ function mergeAnswer(result: MergeResult): Response {
       })
     case 'signed':
       return mergeJson(403, { error: 'signed', message: `walgit: ${result.message}` })
+    case 'protected':
+      return mergeJson(403, { error: 'protected', message: result.message })
     case 'refused':
       return mergeJson(422, { error: 'refused', message: result.message })
     case 'too-large':

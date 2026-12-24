@@ -337,7 +337,7 @@ describe('the compare-and-swap', () => {
     const result = await ops.merge(
       { repoId: 'in-flight', dir: path.join(reposDir, 'in-flight.git') },
       { source: 'feature', target: 'main', method: 'fast-forward', expected: main },
-      { requestedBy: 'test' },
+      { requestedBy: 'test', mayMoveProtected: false },
     )
     expect(moved).toBe(true)
     expect(result).toMatchObject({ kind: 'stale', expected: main, actual: interloper })
@@ -368,7 +368,7 @@ describe('the compare-and-swap', () => {
     const result = await ops.merge(
       { repoId: 'publish-cas', dir: path.join(reposDir, 'publish-cas.git') },
       { source: 'feature', target: 'main', method: 'fast-forward', expected: main },
-      { requestedBy: 'test' },
+      { requestedBy: 'test', mayMoveProtected: false },
     )
     expect(result).toMatchObject({ kind: 'stale', expected: main, actual: elsewhere })
     expect((await loadIndex(store, 'publish-cas')).index.refs['refs/heads/main']).toBe(elsewhere)

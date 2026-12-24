@@ -33,8 +33,9 @@ import type { ObjectStore } from '../shared/store'
 import { loadIndex } from '../shared/wal-index'
 import { identPart } from './admin'
 import { compareRevs } from './browse'
-import { HOOK_FAULT_PREFIX } from '../shared/protocol'
+import { HOOK_FAULT_PREFIX, MOVE_PROTECTED_ENV } from '../shared/protocol'
 import { gitAsync, gitAsyncWithin, type GitOptions } from './git'
+import { protectedRefusal, type ProtectedBranches } from './protected-branches'
 import type { ResolvedRepo } from './repo'
 
 /** The largest merge request body walgit will read: a message, not a payload. */
@@ -220,6 +221,8 @@ export type MergeResult =
    * and the host holds none.
    */
   | { kind: 'signed'; message: string }
+  /** The target is a protected branch and the caller may not move one (docs/adr/0031). */
+  | { kind: 'protected'; message: string }
   /** The push's own rules refused it — a size cap, append-only, a deletion. */
   | { kind: 'refused'; message: string }
   /** Building the merge would take longer than `MERGE_BUILD_TIMEOUT_MS`. */
@@ -234,6 +237,8 @@ export type MergeResult =
 export interface MergeContext {
   /** The token's `sub`, or what names the credential that asked. Goes into a squash's trailers. */
   requestedBy: string
+  /** May that credential move a protected branch (docs/adr/0031)? */
+  mayMoveProtected: boolean
 }
 
 export interface MergeOps {
@@ -254,6 +259,12 @@ export interface MergeDeps {
    * and as public as its repository.
    */
   recordRequester?: boolean
+  /**
+   * `WALGIT_PROTECTED_BRANCHES`, read once by the caller; absent or `null` is
+   * off. Asked here so a merge is refused before it is built, with a status of
+   * its own; the push it makes is held to the same rule in `pre-receive`.
+   */
+  protectedBranches?: ProtectedBranches | null
   now?: () => Date
 }
 
@@ -405,6 +416,15 @@ export function createMergeOps(deps: MergeDeps): MergeOps {
       if (!target.startsWith('refs/heads/')) {
         return { kind: 'invalid', message: `${target} is not a branch; a merge moves a branch` }
       }
+      if (deps.protectedBranches && !context.mayMoveProtected) {
+        const refusal = protectedRefusal(
+          deps.protectedBranches,
+          resolved.repoId,
+          [target],
+          'Merge into a branch of your own instead',
+        )
+        if (refusal) return { kind: 'protected', message: refusal }
+      }
       const source = resolveRef(index.refs, request.source)
       if (source === null || OID.test(request.source)) {
         return { kind: 'not-found', message: `there is no ref ${JSON.stringify(request.source)}` }
@@ -436,6 +456,7 @@ export function createMergeOps(deps: MergeDeps): MergeOps {
         sourceOid,
         when: now(),
         requestedBy: context.requestedBy,
+        mayMoveProtected: context.mayMoveProtected,
       })
     },
   }
@@ -445,7 +466,14 @@ async function mergeInCache(
   deps: MergeDeps,
   repo: ResolvedRepo,
   request: MergeRequest,
-  at: { target: string; source: string; sourceOid: string; when: Date; requestedBy: string },
+  at: {
+    target: string
+    source: string
+    sourceOid: string
+    when: Date
+    requestedBy: string
+    mayMoveProtected: boolean
+  },
 ): Promise<MergeResult> {
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'walgit-merge-'))
   // No message leaving here names a directory on this machine.
@@ -581,7 +609,10 @@ async function mergeInCache(
         `${commit}:${at.target}`,
       ],
       MERGE_PUSH_TIMEOUT_MS,
-      { gitDir },
+      // The hooks of this push are told what the caller may do, as a client's
+      // push tells them; unset otherwise, whatever this process's own
+      // environment holds (docs/adr/0031).
+      { gitDir, env: { [MOVE_PROTECTED_ENV]: at.mayMoveProtected ? '1' : undefined } },
     )
     if (pushed.status !== 0 || pushed.timedOut) {
       const refusal = await refusalOf(

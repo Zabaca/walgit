@@ -107,7 +107,7 @@ const USAGE = `walgit — operator CLI for a WAL-backed git host
   walgit token keygen --out <file>      make an Ed25519 keypair for scoped tokens
   walgit token public-key --key <file>  print a private key's WALGIT_TOKEN_PUBLIC_KEYS entry
   walgit token mint --key <file> --repo <name> --mode read|write [--ttl 1h] [--sub <tenant>]
-                                        mint a scoped token for one repository
+                    [--move-protected]  mint a scoped token for one repository
 
 Options
   --repos-dir <dir>   where bare repos live (default: $WALGIT_REPOS_DIR)
@@ -124,6 +124,8 @@ Options
   --since <duration>  usage: push window, e.g. 24h, 7d, 30m (default 24h)
   --top <n>           usage: how many repositories to name (0 = all, default 10)
   --ttl <duration>    token mint: lifetime, e.g. 15m, 1h, 7d (default 1h)
+  --move-protected    token mint: a write token that may also create, move and
+                      delete the repository's protected branches
 
 The object store is read from the environment the app itself uses:
 WALGIT_S3_ENDPOINT / _BUCKET / _ACCESS_KEY_ID / _SECRET_ACCESS_KEY, or
@@ -589,6 +591,11 @@ async function tokenCommand(args: ParsedArgs): Promise<number> {
       )
       return MISUSE
     }
+    const moveProtected = args.flags['move-protected'] !== undefined
+    if (moveProtected && mode !== 'write') {
+      console.error('walgit: token mint --move-protected needs --mode write')
+      return MISUSE
+    }
     // The same grammar every entry point applies, and the canonical spelling:
     // a claim is an exact name, never `name.git`.
     const repo = normalizeRepoId(repoFlag)
@@ -607,6 +614,7 @@ async function tokenCommand(args: ParsedArgs): Promise<number> {
       iat,
       exp: iat + Math.ceil(ttlMs / 1000),
       ...(tenant ? { sub: tenant } : {}),
+      ...(moveProtected ? { move_protected: true as const } : {}),
     })
     emit(args, { token, repo, mode, exp: iat + Math.ceil(ttlMs / 1000) }, token)
     return OK

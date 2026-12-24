@@ -109,6 +109,13 @@ export interface ScopedClaims {
   iat: number
   /** The tenant, when the issuer named one. */
   sub?: string
+  /**
+   * May create, move, force and delete the protected branches of its repository
+   * (docs/adr/0031). Only on a `write` token, and only the boolean `true`
+   * grants it. A verifier from before this claim ignores it, so a token that
+   * carries it can be handed out before the rule is turned on.
+   */
+  move_protected?: true
 }
 
 export type VerifyResult = { ok: true; claims: ScopedClaims } | { ok: false; reason: string }
@@ -319,7 +326,14 @@ export async function verifyScopedToken(
 
   return {
     ok: true,
-    claims: { repo, mode, exp, iat, ...(sub === undefined ? {} : { sub }) },
+    claims: {
+      repo,
+      mode,
+      exp,
+      iat,
+      ...(sub === undefined ? {} : { sub }),
+      ...(payload.move_protected === true && mode === 'write' ? { move_protected: true } : {}),
+    },
   }
 }
 

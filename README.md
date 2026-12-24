@@ -992,11 +992,13 @@ curl -X POST "https://$HOST/_walgit/merge?repo=my-thing" \
   host's note on its own merges, not as provenance (a signed push is that).
 - **A merge is a push.** The host builds the result in a scratch repository
   and pushes it into its own Cache, so every rule a push meets applies — the
-  size caps, `WALGIT_APPEND_ONLY`, the Index compare-and-swap that publishes it
+  size caps, `WALGIT_APPEND_ONLY`, [protected branches](#protected-branches),
+  the Index compare-and-swap that publishes it
   — and the move is announced to Watchers and the push webhook like any push.
-  A refusal by one of those rules is `422` (`refused`) in the rule's own words;
-  a push that failed for any other reason (a store outage) is `503`
-  (`unavailable`) — retry it.
+  A refusal by one of those rules is `422` (`refused`) in the rule's own words,
+  except a protected target, which is `403` (`protected`) before any work is
+  done; a push that failed for any other reason (a store outage) is `503`
+  (`unavailable`), so retry it.
 - **Bounded.** Building the merge (merge base, ancestry, a squash's three-way
   merge) has **20 seconds**; past that it is `503` (`too-large`) — merge it in
   a clone. The push that publishes it has **two minutes**; past that it is
@@ -1017,7 +1019,10 @@ curl -X POST "https://$HOST/_walgit/merge?repo=my-thing" \
   before any work is done. Merge in a clone and push it signed.
 - **Who may merge is who may push**: a `write` scoped token for the repository
   or the deployment credential. A `read` token is `403`, another repository's
-  token `403`, none `401` (on a public deployment, anyone — as anyone may push).
+  token `403`, none `401` (on a public deployment, anyone, as anyone may push).
+  The exception is a [protected target](#protected-branches): there it takes a
+  token that says `move_protected` or the deployment credential, and an
+  anonymous request is refused like an ordinary token.
   A squash's author is the request's word: nothing records which credential
   asked for the merge.
 - **Squash and Proposals.** A Proposal is Merged when its tip is an ancestor of
@@ -1180,7 +1185,8 @@ Optional instance configuration (plain env, not secrets): `WALGIT_APPEND_ONLY`,
 `WALGIT_RETENTION_HOURS`, `WALGIT_CLAIMED_RETENTION_HOURS`,
 `WALGIT_PUBLIC`, `WALGIT_SIGNER_LISTS`, `WALGIT_WEB` (the web view above),
 `WALGIT_MERGE` (host merges, above), `WALGIT_MERGE_REQUESTED_BY` (naming who
-asked in a squash commit, above), `WALGIT_ADMIN` (the admin routes, above):
+asked in a squash commit, above), `WALGIT_ADMIN` (the admin routes, above),
+`WALGIT_PROTECTED_BRANCHES` ([protected branches](#protected-branches), below):
 each unset means the behaviour is off
 and `GET /` does not claim it. `WALGIT_EVENTS_URL` and `WALGIT_EVENTS_TOKEN` (a
 secret) turn on the ref-event stream below, `WALGIT_WEBHOOK_URL` and
@@ -1353,6 +1359,56 @@ commit the branch holds today. The message names the repository, states the
 rule, and offers a free name (`<repo>-<8 hex>`) to push to instead — a wave of
 agents on near-identical prompts all reach for `test`, and this message is the
 first thing walgit ever says to most of them.
+
+## Protected branches
+
+`WALGIT_PROTECTED_BRANCHES` names branches that only some credentials may
+create, move, force or delete
+([ADR-0031](../../../../../docs/adr/0031-some-branches-only-some-keys-may-move.md)).
+It is **off by default**, and unset nothing changes.
+
+```sh
+# <repository>:<branch>, exact names, separated by commas or whitespace
+WALGIT_PROTECTED_BRANCHES='my-thing:main,my-thing:release/1.0,other:main'
+```
+
+Who may move one:
+
+- the admin token (`WALGIT_HTTP_TOKENS`), and
+- a [scoped token](#scoped-tokens) with the claim `"move_protected": true`. Only
+  on a `write` token, for the repository it names, and it covers all of that
+  repository's protected branches. `walgit token mint ... --mode write
+  --move-protected` makes one.
+
+Everyone else, anonymous pushers on a public deployment included, does
+everything else as before, on every other branch and tag. A push of several
+refs with one protected among them is refused whole, before anything is
+uploaded:
+
+```
+remote: walgit: refused: "main" is a protected branch of "my-thing", and this credential may not create, move or delete it.
+remote: walgit: Nothing in this push was applied. Push a branch of your own instead: git push <remote> HEAD:refs/heads/<your-branch>
+```
+
+A [host merge](#merging-a-branch-on-the-host) into a protected branch is held to
+the same rule: **403** with `"error": "protected"` for a credential that may not.
+
+**Turning it on.** A server from before this rule ignores the claim, so issue
+the keys that need it first and set the variable afterwards. The boot line says
+what was read (`protected=my-thing:main`): read it, because a name spelled wrong
+protects a branch nobody has. Unsetting the variable turns it off.
+
+**A value that cannot be read protects more than it names**, and says so at
+boot. An entry whose repository is readable and whose branch is not
+(`my-thing:*`, `my-thing:refs/heads/main`) protects every branch of that
+repository. An entry whose repository cannot be read (`main`, `my-thing/main`,
+`*:main`) protects every branch of every repository.
+
+What it does not cover: deleting a whole repository (the admin delete route,
+`walgit delete`, retention), which no scoped token can do, and refs outside
+`refs/heads/`. On a `WALGIT_PUBLIC` deployment git never sends a credential
+from a URL, because it is never challenged for one; send it as a header:
+`git -c http.extraHeader="Authorization: Bearer $TOKEN" push ...`.
 
 ## Per-source limits
 
@@ -1682,8 +1738,10 @@ Claims: `repo` (required, an **exact** repository id — no prefix, no wildcard)
 `mode` (required, `read` | `write`), `exp` and `iat` (required, seconds since the
 epoch; 60 seconds of clock skew is allowed either way, and an `iat` further in
 the future is refused), `sub` (optional, the tenant — the bucket the [per-source limits](#per-source-limits)
-count it in). `iat` is required because [revocation](#revoking-a-repositorys-tokens)
-refuses every token issued before an instant.
+count it in), `move_protected` (optional, `true` on a `write` token: it may move
+the repository's [protected branches](#protected-branches)). `iat` is required
+because [revocation](#revoking-a-repositorys-tokens) refuses every token issued
+before an instant.
 
 - **Where it works:** on its own repository, on every surface — git smart HTTP
   (`info/refs`, `git-upload-pack`, `git-receive-pack`), the web view and raw
@@ -1815,6 +1873,7 @@ one place (the sections above say why). Secrets belong in the instance's
 | `WALGIT_ADMIN` | var | `1` | The create, delete, usage and revoke routes. Off otherwise. |
 | `WALGIT_MERGE` | var | `1` | Server-side merge, for review without a checkout. |
 | `WALGIT_MERGE_REQUESTED_BY` | var | unset, or `1` | Writes the token's `sub` into each squash commit. Leave unset if `sub` could identify a person. |
+| `WALGIT_PROTECTED_BRANCHES` | var | unset, or for example `my-thing:main` | [Branches](#protected-branches) only the admin token and a token with `move_protected` may move. |
 | `WALGIT_WEB` | var | `1` | The browse routes, including compare. |
 | `WALGIT_MAX_CONCURRENT_COMPARES`, `WALGIT_MAX_CONCURRENT_COMPARES_PER_SOURCE` | var | defaults (6, 2) | How many compares are computed at once, in all and for one tenant. Keep the total above twice the share. |
 | `WALGIT_MAX_ARCHIVE_BYTES`, `WALGIT_MAX_CONCURRENT_ARCHIVES`, `WALGIT_MAX_CONCURRENT_ARCHIVES_PER_SOURCE` | var | defaults (150 MiB, 3, 1) | The largest tarball download and how many are built at once; each is held in memory up to the cap. |
