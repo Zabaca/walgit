@@ -1,8 +1,9 @@
-# Everything this repository checks, and the version tag that follows it.
+# Everything this repository checks, the image of each commit on main, and the
+# version tag that follows them.
 #
-# A project pulls walgit from a `vX.Y.Z` tag, so the tag is made only when every
-# job below has passed on main. To cut a version, raise `version` in
-# `package.json`.
+# A project pulls walgit from a `vX.Y.Z` tag, so the tag is made only when the
+# checks and the image build have passed on main. To cut a version, raise
+# `version` in `package.json`.
 name: tests
 
 on:
@@ -15,7 +16,10 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: tests-${{ github.ref }}
+  # Each push has a group of its own. In a shared one a push waits for the run
+  # before it, and a waiting run is dropped when a newer one queues: its commit
+  # would get no image.
+  group: tests-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -177,14 +181,63 @@ jobs:
             }
           '
 
+  # The image of every commit on main. It waits for no test job: a server may be
+  # moved to it within minutes of a change.
+  image:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/zabaca/walgit
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Sign in to GitHub's registry
+        env:
+          TOKEN: ${{ github.token }}
+        run: echo "${TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+
+      # The runner's own builder cannot keep its cache at GitHub.
+      - run: docker buildx create --use
+
+      # An action and not `docker buildx build`: GitHub's cache needs runtime
+      # credentials that a `run` step is not given.
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: ${{ env.IMAGE }}:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=MIT
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # Only while this commit is still the tip: an older run that finishes
+      # late must not move `main` back.
+      - name: Tag it main
+        run: |
+          TIP=$(git ls-remote origin refs/heads/main | cut -f1)
+          if [ "${TIP}" = "${GITHUB_SHA}" ]; then
+            docker buildx imagetools create -t "${IMAGE}:main" "${IMAGE}:${GITHUB_SHA}"
+          else
+            echo "main has moved on to ${TIP}"
+          fi
+
   # A tag for each version, once. It is never moved.
   tag:
-    needs: [private-names, unit, suite, client]
+    needs: [private-names, unit, suite, client, image]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: write
+      packages: write
     steps:
       - uses: actions/checkout@v4
 
@@ -203,3 +256,25 @@ jobs:
             git tag "${TAG}"
             git push origin "refs/tags/${TAG}"
           fi
+
+      # The tagged commit's image also gets the version, and `latest` while no
+      # higher version is tagged. A copy of the manifest, never a second build.
+      # Judged by where the tag is, so a re-run finishes what a failed one left.
+      - name: Give the image the version
+        env:
+          IMAGE: ghcr.io/zabaca/walgit
+          TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(jq -r .version package.json)
+          TAGGED=$(git ls-remote origin "refs/tags/v${VERSION}" | cut -f1)
+          if [ "${TAGGED}" != "${GITHUB_SHA}" ]; then
+            echo "this commit is not the one tagged v${VERSION}"
+            exit 0
+          fi
+          TAGS=(-t "${IMAGE}:${VERSION}")
+          HIGHEST=$(git ls-remote --tags --refs origin 'refs/tags/v*' | sed 's|.*refs/tags/v||' | sort -V | tail -n 1)
+          if [ "${HIGHEST}" = "${VERSION}" ]; then
+            TAGS+=(-t "${IMAGE}:latest")
+          fi
+          echo "${TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+          docker buildx imagetools create "${TAGS[@]}" "${IMAGE}:${GITHUB_SHA}"

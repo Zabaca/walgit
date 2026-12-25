@@ -15,6 +15,18 @@ bunx @zabaca/zbc add walgit      # fetch walgit from this repository into packag
 
 Follow [docs/install.md](docs/install.md), which starts from an empty folder.
 
+**Or run the ready image**, `ghcr.io/zabaca/walgit` (`linux/amd64`). Its tags are
+`main` (the newest commit), a full commit id, and for each version cut from now
+on its number (as `0.1.1`) and `latest`. It serves on port 8080 and takes the
+same [settings](#deployment), as environment variables:
+
+```bash
+docker run -p 8080:8080 \
+  -e WALGIT_HTTP_TOKENS -e WALGIT_S3_ENDPOINT -e WALGIT_S3_BUCKET \
+  -e WALGIT_S3_ACCESS_KEY_ID -e WALGIT_S3_SECRET_ACCESS_KEY \
+  ghcr.io/zabaca/walgit:main
+```
+
 ## What works today
 
 The **front door**, the **storage layer**, the **push path** that joins them, and
