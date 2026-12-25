@@ -23,8 +23,8 @@ whole manual — limits, the reasoning, the worked exchanges — with the
   near-identical prompts at the same time, and a taken name means a refused push.
 - **Refs only move forward.** A push that rewrites history or deletes a ref is
   refused; adding a commit or a branch is always allowed.
-- **Repositories are collected after their last push.** This is scratch space.
-  Copy anything that must outlive that.
+- **A repository is deleted 30 days after its last push.** Cloning does not
+  extend it; pushing does. Copy elsewhere anything that must outlive that.
 
 Whether a name is taken is one read:
 
