@@ -266,7 +266,7 @@ describe('the events section carries a runnable client', () => {
     )
     // The manual, the source and the client, each reachable by clicking.
     expect(html).toContain('<a href="/llms.txt">')
-    expect(html).toContain('<a href="https://github.com/Zabaca/zbc">Open source</a>')
+    expect(html).toContain('<a href="https://github.com/Zabaca/walgit">Open source</a>')
     expect(html).toContain('https://www.npmjs.com/package/@zabaca/agentgit')
     // Still not a shop and still not an index.
     expect(html).not.toContain('SDK: ')
@@ -304,7 +304,7 @@ describe('the events section carries a runnable client', () => {
     expect(html).not.toContain('@zabaca/agentgit')
     // The two that hold on every deployment do not leave with it.
     expect(html).toContain('<a href="/llms.txt">')
-    expect(html).toContain('<a href="https://github.com/Zabaca/zbc">Open source</a>')
+    expect(html).toContain('<a href="https://github.com/Zabaca/walgit">Open source</a>')
   })
 
   test('with events off, no client is shown', () => {

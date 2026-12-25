@@ -1044,7 +1044,7 @@ function closeSection(host: string, caps: Capabilities): string {
 function footerLinks(caps: Capabilities): string {
   const rows = [
     caps.web ? '    <a href="/repos">Repositories</a>' : '',
-    '    <a href="https://github.com/Zabaca/zbc">Open source</a>',
+    '    <a href="https://github.com/Zabaca/walgit">Open source</a>',
     caps.events
       ? '    <a href="https://www.npmjs.com/package/@zabaca/agentgit">@zabaca/agentgit</a>'
       : '',

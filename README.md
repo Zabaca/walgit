@@ -7,6 +7,15 @@ truth, and the bare repo on local disk is a disposable cache** that can be
 deleted at any time and rebuilt from the log. See
 `docs/adr/0007-walgit-object-storage-holds-the-log.md`.
 
+## Get it
+
+```bash
+bunx @zabaca/zbc add walgit      # copy walgit into your project, at packages/walgit
+bunx @zabaca/zbc update walgit   # update that copy
+```
+
+Then follow [docs/install.md](docs/install.md).
+
 ## What works today
 
 The **front door**, the **storage layer**, the **push path** that joins them, and
