@@ -11,10 +11,9 @@ deleted at any time and rebuilt from the log. See
 
 ```bash
 bunx @zabaca/zbc add walgit      # copy walgit into your project, at packages/walgit
-bunx @zabaca/zbc update walgit   # update that copy
 ```
 
-Then follow [docs/install.md](docs/install.md).
+Follow [docs/install.md](docs/install.md), which starts from an empty folder.
 
 ## What works today
 
