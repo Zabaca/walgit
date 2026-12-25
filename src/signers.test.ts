@@ -30,6 +30,11 @@ import {
   type ListRefusal,
   type ListFile,
   type ListSource,
+  letInValue,
+  nameTaken,
+  parseLetIn,
+  type ProposalGate,
+  type Pushed,
 } from './signers'
 import { FileStore } from './store'
 import { emptyIndex, type RefChange } from '../shared/wal-index'
@@ -1024,5 +1029,122 @@ describe('the refusal reaches the pusher before the pack reaches the store', () 
     const { code, uploaded } = await preReceiveHook(good, { ref: 'refs/heads/main' })
     expect(code).toBe(0)
     expect(uploaded.some((name) => name.endsWith('.pack'))).toBe(true)
+  })
+})
+
+// On a server that admits keys (docs/adr/0032), who was let in comes first.
+describe('a server that admits keys', () => {
+  const unsigned = { kind: 'unsigned' as const, signable: true }
+  const branch = [change('refs/heads/main')]
+  const claim = [change('refs/heads/main'), change(SIGNERS_REF)]
+  const off = { enabled: false, privateRepos: false, readers: null }
+  const byKey = { kind: 'key' as const, fingerprint: KEY_A }
+
+  const ask = (
+    signer: PushSigner,
+    claimed: string[] | null,
+    pushed: Pushed,
+    changes = branch,
+    proposals: ProposalGate = off,
+  ) => checkSignerAllowed('alpha', signer, claimed, changes, 'pre-receive', proposals, pushed)
+
+  const refusal = (...args: Parameters<typeof ask>) => {
+    const verdict = ask(...args)
+    if (verdict.ok) throw new Error('the push was let through')
+    expect(verdict.message).toContain('Nothing was uploaded')
+    expect(verdict.message).not.toContain('anyone can')
+    return verdict
+  }
+
+  test('takes a key’s push, signed by that key, where the list names it', () => {
+    expect(ask(signed(KEY_A), [KEY_A], { letIn: byKey })).toEqual({ ok: true })
+  })
+
+  test('says a key’s push is unsigned', () => {
+    const { kind, message } = refusal(unsigned, [KEY_A], { letIn: byKey })
+    expect(kind).toBe('unsigned')
+    expect(message).toContain('this push is not signed')
+  })
+
+  test('says a key’s push is signed by another key, also one the list names', () => {
+    const { kind, message } = refusal(signed(KEY_B), [KEY_A, KEY_B], { letIn: byKey })
+    expect(kind).toBe('other-key')
+    expect(message).toContain(`signed by another key, ${KEY_B}`)
+    expect(message).toContain(`You came in with ${KEY_A}`)
+  })
+
+  test('refuses a signature it could not check', () => {
+    expect(refusal({ kind: 'unverified' }, [KEY_A], { letIn: byKey }).kind).toBe('unverified')
+  })
+
+  test('takes from a reader only Proposals, where the server takes them', () => {
+    const readers = { enabled: true, privateRepos: true, readers: [KEY_A] }
+    const proposal = [change('refs/walgit/proposals/refs/heads/main/one')]
+    const pushed = { letIn: byKey }
+
+    expect(ask(signed(KEY_A), [KEY_B], pushed, proposal, readers)).toEqual({ ok: true })
+    const { kind, message } = refusal(signed(KEY_A), [KEY_B], pushed, branch, readers)
+    expect(kind).toBe('not-listed')
+    expect(message).toContain('pushes Proposals and nothing else')
+    expect(refusal(signed(KEY_A), [KEY_B], pushed, proposal).message).toContain(
+      `Signer List does not name your key, ${KEY_A}`,
+    )
+    // A world-readable list on such a server is no list for another key.
+    const nobody = { ...readers, readers: null }
+    expect(ask(signed(KEY_A), [KEY_B], pushed, proposal, nobody).ok).toBe(false)
+  })
+
+  test('keeps a repository without a list closed to a key', () => {
+    const { kind, message } = refusal(signed(KEY_A), null, { letIn: byKey, taken: true })
+    expect(kind).toBe('closed')
+    expect(message).toContain('is a repository with no Signer List')
+    // Said to be free by nobody is said to be taken.
+    expect(refusal(signed(KEY_A), null, { letIn: byKey }).kind).toBe('closed')
+  })
+
+  test('makes a free name a key’s by a push that writes a list naming it', () => {
+    const free = { letIn: byKey, taken: false }
+    expect(ask(signed(KEY_A), null, { ...free, listWritten: [KEY_A] }, claim)).toEqual({ ok: true })
+
+    for (const listWritten of [null, [KEY_B]]) {
+      const { kind, message } = refusal(signed(KEY_A), null, { ...free, listWritten })
+      expect(kind).toBe('unclaimed')
+      expect(message).toContain('push --atomic --signed=yes')
+      expect(message).toContain(`"$list":${SIGNERS_REF}`)
+    }
+    expect(refusal(unsigned, null, free).message).toContain('A key makes alpha by one signed push')
+  })
+
+  test('does not judge the admin token by the list', () => {
+    expect(ask(unsigned, [KEY_A], { letIn: { kind: 'admin' } }, claim)).toEqual({ ok: true })
+  })
+
+  test('takes a one-repository token’s branches unsigned, and its list only from a signer', () => {
+    const token = { letIn: { kind: 'token' as const } }
+    expect(ask(unsigned, [KEY_A], token)).toEqual({ ok: true })
+    expect(ask(signed(KEY_A), [KEY_A], token, claim)).toEqual({ ok: true })
+    for (const signer of [unsigned, signed(KEY_B)]) {
+      expect(refusal(signer, [KEY_A], token, claim).message).toContain(
+        "this push changes alpha's Signer List",
+      )
+    }
+  })
+
+  test('reads back who the front door let in', () => {
+    for (const letIn of [{ kind: 'admin' as const }, { kind: 'token' as const }, byKey]) {
+      expect(parseLetIn(letInValue(letIn))).toEqual(letIn)
+    }
+    expect(parseLetIn(undefined)).toBeNull()
+    expect(parseLetIn('')).toBeNull()
+  })
+
+  test('counts a repository as taken unless all it holds is this push’s own', () => {
+    const entry = { seq: 1, key: 'k', kind: 'push' as const, size: 1, sha256: 'f', ts: 't' }
+    expect(nameTaken({ refs: {}, entries: [] })).toBe(false)
+    expect(nameTaken({ refs: {}, entries: [entry] })).toBe(true)
+    expect(nameTaken({ refs: { 'refs/heads/main': OID }, entries: [] })).toBe(true)
+    const mine = { 'refs/heads/main': OID }
+    expect(nameTaken({ refs: mine, entries: [entry] }, mine)).toBe(false)
+    expect(nameTaken({ refs: { 'refs/heads/main': OTHER_OID }, entries: [entry] }, mine)).toBe(true)
   })
 })

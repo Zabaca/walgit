@@ -27,7 +27,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 
 import { indexKey } from '../shared/keys'
-import { MOVE_PROTECTED_ENV } from '../shared/protocol'
+import { MOVE_PROTECTED_ENV, PUSHER_ENV } from '../shared/protocol'
 import type { ObjectStore } from '../shared/store'
 import { loadIndex } from '../shared/wal-index'
 import { deleteRepo, type DeleteResult } from './delete-repo'
@@ -512,7 +512,7 @@ async function pushSeed(dir: string, seed: Seed, now: Date): Promise<string> {
     // may move a protected branch, so its push says so (docs/adr/0031).
     const pushed = await gitAsync(
       ['push', '--quiet', '--porcelain', dir, `${commit}:refs/heads/${seed.branch}`],
-      { gitDir, env: { [MOVE_PROTECTED_ENV]: '1' } },
+      { gitDir, env: { [MOVE_PROTECTED_ENV]: '1', [PUSHER_ENV]: undefined } },
     )
     if (pushed.status !== 0) {
       throw new SeedRefused(`the seed push was refused: ${scrub(pushed.stderr || pushed.stdout)}`)

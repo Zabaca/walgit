@@ -1111,6 +1111,99 @@ const privateReads: Scenario = {
   },
 }
 
+// ── 13. A private server, and a key with a repository of its own ────────────
+
+/**
+ * docs/adr/0032 from the outside, on a server that asks for a credential: the
+ * keys are real, git's credential helper answers the 401, and `git push
+ * --signed=yes` is what the hooks judge.
+ */
+const keyRepositories: Scenario = {
+  n: 13,
+  name: 'Admitted keys — a key claims a free name, and the admin token hands it to another',
+  skip: () => privateReads.skip?.() ?? null,
+  async run(run) {
+    const helper = credentialHelper()
+    assert(helper !== null, 'the helper vanished between the skip check and the run')
+    const repoId = run.repoId('keyed')
+    const keyDir = run.dir('keyed-keys')
+
+    try {
+      const owner = await keypair(keyDir, 'owner')
+      const other = await keypair(keyDir, 'other')
+      // Not `WALGIT_PUBLIC`: the node asks for a credential.
+      const node = await run.node('keyed', {
+        WALGIT_SIGNER_LISTS: '1',
+        WALGIT_PUSH_CERT_SEED: 'walgit-e2e-keyed-cert-seed',
+        WALGIT_PRIVATE_REPOS: PRIVATE_SEED,
+        WALGIT_ADMITTED_KEYS: `${owner.fingerprint},${other.fingerprint}`,
+      })
+      const origin = `http://127.0.0.1:${node.port}`
+      const url = `${origin}/${repoId}.git`
+      const withKey = (dir: string, key: string, ...args: string[]) =>
+        git(
+          dir,
+          '-c',
+          `credential.${origin}.helper=${helper}`,
+          '-c',
+          `user.signingkey=${key}`,
+          '-c',
+          'gpg.format=ssh',
+          ...args,
+        )
+      const push = (dir: string, key: string, ...refspecs: string[]) =>
+        withKey(dir, key, 'push', '--atomic', '--signed=yes', url, ...refspecs)
+      const clone = (key: string, label: string) =>
+        withKey(run.dir(`keyed-${label}`), key, 'clone', '--quiet', url, label)
+
+      // 1. A free name, made by one push of `main` and the list.
+      const work = run.dir('keyed-work')
+      await gitOk(work, 'init', '--quiet', '--initial-branch=main')
+      await gitOk(work, 'config', 'user.email', 'e2e@walgit.test')
+      await gitOk(work, 'config', 'user.name', 'walgit e2e')
+      const first = await commit(work, 'a key made this\n')
+      await gitOk(work, 'checkout', '--quiet', '--orphan', 'list')
+      await gitOk(work, 'rm', '--quiet', '-rf', '.')
+      const list = async (fingerprint: string) => {
+        fs.writeFileSync(path.join(work, 'signers'), `${fingerprint}\n`)
+        await gitOk(work, 'add', 'signers')
+        await gitOk(work, 'commit', '--quiet', '-m', 'list')
+      }
+      await list(owner.fingerprint)
+      const claimed = await push(work, owner.key, 'main', `list:${SIGNERS_REF}`)
+      assert(claimed.status === 0, `the claim was refused:\n${claimed.out}`)
+
+      const cloned = await clone(owner.key, 'owner')
+      assert(cloned.status === 0, `the key could not clone what it made:\n${cloned.out}`)
+
+      // 2. Another admitted key is refused both.
+      assert((await clone(other.key, 'other-before')).status !== 0, 'another key cloned it')
+      const intruded = await push(work, other.key, 'main:refs/heads/intruder')
+      assert(intruded.status !== 0, `another key PUSHED to it:\n${intruded.out}`)
+
+      // 3. Handed over with the admin token, whose push is not signed.
+      await list(other.fingerprint)
+      const handed = await git(work, 'push', node.origin(repoId), `list:${SIGNERS_REF}`)
+      assert(handed.status === 0, `the admin token could not hand it over:\n${handed.out}`)
+
+      const late = await push(work, owner.key, 'main:refs/heads/late')
+      assert(late.status !== 0, `the first key still pushes:\n${late.out}`)
+      assert((await clone(owner.key, 'owner-after')).status !== 0, 'the first key still reads')
+      const second = await clone(other.key, 'other-after')
+      assert(second.status === 0, `the second key cannot read it:\n${second.out}`)
+
+      return [
+        `${repoId} made by one --atomic signed push of main (${first.slice(0, 8)}) and its list`,
+        'the key that made it cloned it; another admitted key was refused a clone and a push',
+        'the admin token replaced the list unsigned, after which the first key was refused both',
+        'the key it was handed to cloned it',
+      ]
+    } finally {
+      fs.rmSync(keyDir, { recursive: true, force: true })
+    }
+  },
+}
+
 // ── 11. The first push to a free name ───────────────────────────────────────
 
 /**
@@ -1517,4 +1610,5 @@ export const SCENARIOS: Scenario[] = [
   privateReads,
   firstPushToAFreeName,
   webBrowse,
+  keyRepositories,
 ]

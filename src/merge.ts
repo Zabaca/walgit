@@ -33,7 +33,7 @@ import type { ObjectStore } from '../shared/store'
 import { loadIndex } from '../shared/wal-index'
 import { identPart } from './admin'
 import { compareRevs } from './browse'
-import { HOOK_FAULT_PREFIX, MOVE_PROTECTED_ENV } from '../shared/protocol'
+import { HOOK_FAULT_PREFIX, MOVE_PROTECTED_ENV, PUSHER_ENV } from '../shared/protocol'
 import { gitAsync, gitAsyncWithin, type GitOptions } from './git'
 import { protectedRefusal, type ProtectedBranches } from './protected-branches'
 import type { ResolvedRepo } from './repo'
@@ -612,7 +612,11 @@ async function mergeInCache(
       // The hooks of this push are told what the caller may do, as a client's
       // push tells them; unset otherwise, whatever this process's own
       // environment holds (docs/adr/0031).
-      { gitDir, env: { [MOVE_PROTECTED_ENV]: at.mayMoveProtected ? '1' : undefined } },
+      {
+        gitDir,
+        // Nobody was let in by this push: it is the host's own (docs/adr/0032).
+        env: { [MOVE_PROTECTED_ENV]: at.mayMoveProtected ? '1' : undefined, [PUSHER_ENV]: undefined },
+      },
     )
     if (pushed.status !== 0 || pushed.timedOut) {
       const refusal = await refusalOf(

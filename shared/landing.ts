@@ -348,7 +348,7 @@ function publicClaim(caps: Capabilities): string {
   if (caps.admittedKeys) {
     return claim(
       'Credentialed',
-      '<b>Reads and writes need a credential.</b> A token, sent as the Basic-auth password or as a bearer token; or, to read, a key this server admits.',
+      '<b>Reads and writes need a credential.</b> A token, sent as the Basic-auth password or as a bearer token; or a key this server admits, for the repositories that name it.',
     )
   }
   if (!caps.publicAccess) {
@@ -440,7 +440,7 @@ function keysClaim(host: string, caps: Capabilities): string {
   if (!caps.admittedKeys) return ''
   return claim(
     'Keys',
-    `<b>A key this server admits reads the repositories that name it</b>, as a signer or in <code>readers</code>. It does not push. With <code>@zabaca/agentgit</code> installed, once per machine: <code>git config --global --replace-all credential.https://${host}.helper ''</code> and <code>git config --global --add credential.https://${host}.helper '!agentgit credential'</code>.`,
+    `<b>A key this server admits reads the repositories that name it</b>, as a signer or in <code>readers</code>, and pushes, signed, where it is a signer. With <code>@zabaca/agentgit</code> installed, once per machine: <code>git config --global --replace-all credential.https://${host}.helper ''</code> and <code>git config --global --add credential.https://${host}.helper '!agentgit credential'</code>.`,
   )
 }
 
@@ -797,7 +797,7 @@ function metaDescription(caps: Capabilities): string {
  */
 function heroUnder(caps: Capabilities): string {
   if (caps.admittedKeys) {
-    return 'No account · <span>A token, or an admitted key to read</span> · <span>The name is the repository</span>'
+    return 'No account · <span>A token, or an admitted key</span> · <span>The name is the repository</span>'
   }
   return caps.publicAccess
     ? 'No account · <span>No token</span> · No key · <span>The name is the repository</span>'

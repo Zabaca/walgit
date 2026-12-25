@@ -34,6 +34,11 @@ export interface PendingPush {
    */
   consumed?: boolean
   /**
+   * The refs this push has published so far and where each went, so that a
+   * later transaction of it does not take them for somebody else's repository.
+   */
+  published?: Record<string, string>
+  /**
    * Who signed this push, when one did and walgit could verify it
    * (docs/adr/0011). Determined in `pre-receive`, because that is the only hook
    * git hands the certificate to — the blob lives in the push's quarantine and
@@ -142,6 +147,19 @@ export function markConsumed(gitDir: string, invocation: number = invocationId()
   const record = readPending(gitDir, invocation)
   if (!record) return
   fs.writeFileSync(pendingPath(gitDir, invocation), JSON.stringify({ ...record, consumed: true }))
+}
+
+/** Note what a `reference-transaction` of this push has just published. */
+export function markPublished(
+  gitDir: string,
+  changes: readonly { ref: string; newOid: string }[],
+  invocation: number = invocationId(),
+): void {
+  const record = readPending(gitDir, invocation)
+  if (!record) return
+  const published = { ...record.published }
+  for (const { ref, newOid } of changes) published[ref] = newOid
+  fs.writeFileSync(pendingPath(gitDir, invocation), JSON.stringify({ ...record, published }))
 }
 
 export function clearPending(gitDir: string, invocation: number = invocationId()): void {

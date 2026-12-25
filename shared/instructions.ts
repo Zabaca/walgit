@@ -88,7 +88,7 @@ function facts(caps: Capabilities): string[] {
     caps.publicAccess
       ? publicAccessFact(caps.namesCanRefuse)
       : caps.admittedKeys
-        ? 'This instance requires a credential: a token, as an HTTP basic password or a bearer token. A key it admits also reads the repositories that name it (see /llms.txt).'
+        ? 'This instance requires a credential: a token, as an HTTP basic password or a bearer token. A key it admits also reads and pushes the repositories that name it (see /llms.txt).'
         : 'This instance requires a credential. Send it as the password of an HTTP basic credential or as a bearer token; the username is ignored.',
     'A repository is created by the first push to its name. Names are a single segment and first-come.',
   ]

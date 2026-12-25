@@ -27,7 +27,9 @@ import { certSigner } from './push-cert'
 import {
   checkSignerAllowed,
   describeSigner,
+  nameTaken,
   type GateRefusal,
+  type LetIn,
   type ProposalGate,
   type PushSigner,
 } from './signers'
@@ -278,6 +280,11 @@ export interface PublishOptions {
    * judge the re-ask against a repository that no longer exists.
    */
   proposals?: Omit<ProposalGate, 'readers'>
+  /**
+   * Who the front door let in, on a server that admits keys (docs/adr/0032), so
+   * the second asking holds them to what the first did.
+   */
+  letIn?: LetIn | null
 }
 
 /**
@@ -423,6 +430,11 @@ export async function publishPush(
         {
           ...(options.proposals ?? { enabled: false, privateRepos: false }),
           readers: index.claim?.readers ?? null,
+        },
+        {
+          letIn: options.letIn ?? null,
+          taken: nameTaken(index, pending.published),
+          listWritten: pending.claim?.signers ?? null,
         },
       )
       if (!verdict.ok) {

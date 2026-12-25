@@ -75,6 +75,13 @@ export const REFUSE_ENV = 'WALGIT_REFUSE'
  */
 export const MOVE_PROTECTED_ENV = 'WALGIT_MOVE_PROTECTED'
 
+/**
+ * Who the front door let in, on a server that admits keys (docs/adr/0032):
+ * `admin`, `token`, or the key's fingerprint. Carried to the push hooks as
+ * `MOVE_PROTECTED_ENV` is, per request and never from the process.
+ */
+export const PUSHER_ENV = 'WALGIT_PUSHER'
+
 /** Stripped before the response leaves the Worker — internal, not protocol. */
 export const INTERNAL_HEADERS = [SERVED_HEADER, REJECT_HEADER, COLD_HEADER] as const
 

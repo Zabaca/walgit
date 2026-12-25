@@ -12,7 +12,7 @@
 
 import * as path from 'node:path'
 
-import { MOVE_PROTECTED_ENV, REFUSE_ENV } from '../shared/protocol'
+import { MOVE_PROTECTED_ENV, PUSHER_ENV, REFUSE_ENV } from '../shared/protocol'
 import type { BackendRequest } from './http'
 
 export async function runGitHttpBackend(req: BackendRequest): Promise<Response> {
@@ -50,14 +50,16 @@ export async function runGitHttpBackend(req: BackendRequest): Promise<Response> 
     // left in the container's own environment would refuse EVERY push on this
     // instance, with a message written for one client, so the process copy is
     // not a source for it. Nor for the permission to move protected branches,
-    // where the process copy would grant every push what one credential has.
-    if (key === REFUSE_ENV || key === MOVE_PROTECTED_ENV) continue
+    // where the process copy would grant every push what one credential has,
+    // nor for who was let in, where it would name every push the same one.
+    if (key === REFUSE_ENV || key === MOVE_PROTECTED_ENV || key === PUSHER_ENV) continue
     if (key.startsWith('WALGIT_') && value !== undefined) env[key] = value
   }
 
   // What the handler decided about THIS request, over what the process was
   // started with: `WALGIT_REFUSE`, the per-source refusal `pre-receive` speaks
-  // (`src/rate-limit.ts`), and `WALGIT_MOVE_PROTECTED` (docs/adr/0031). Last, so
+  // (`src/rate-limit.ts`), `WALGIT_MOVE_PROTECTED` (docs/adr/0031) and
+  // `WALGIT_PUSHER` (docs/adr/0032). Last, so
   // a per-request verdict is never shadowed by a variable of the same name in
   // the container's own environment.
   Object.assign(env, req.env ?? {})

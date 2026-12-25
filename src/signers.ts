@@ -53,7 +53,7 @@ import { git } from './git'
 import { readAllowed } from './private'
 import { PROPOSALS_PREFIX, SIGNERS_TARGET, isProposalRef } from './proposals'
 import { certificatePresented, signedPushEnabled, type PushCertEnv } from './push-cert'
-import type { RefChange } from '../shared/wal-index'
+import type { RefChange, WalIndex } from '../shared/wal-index'
 
 /**
  * The env flag an instance sets to give its repositories Signer Lists.
@@ -304,10 +304,16 @@ export type RefusalKind =
   | 'empty-list'
   /** walgit could not read a list out of what this push wrote. */
   | 'unreadable-list'
+  /** A key's push, signed by another key than the one it came in with. */
+  | 'other-key'
+  /** A key's push to a repository that is there without a list. */
+  | 'closed'
+  /** A key's first push to a free name, without a list that names it. */
+  | 'unclaimed'
 
 /** The two halves of it: what `checkSignerList` can say, and what the gate can. */
 export type ListRefusal = Extract<RefusalKind, 'empty-list' | 'unreadable-list'>
-export type GateRefusal = Extract<RefusalKind, 'not-listed' | 'unsigned' | 'unverified'>
+export type GateRefusal = Exclude<RefusalKind, ListRefusal>
 
 export type SignerListVerdict =
   | {
@@ -339,6 +345,11 @@ export interface ListOptions {
    * never act on.
    */
   readers?: boolean
+  /**
+   * The server admits keys (docs/adr/0032), where no `readers` file does not
+   * mean world-readable, so a refusal does not say it.
+   */
+  admitsKeys?: boolean
 }
 
 /**
@@ -387,7 +398,7 @@ export function checkSignerList(
   // add themselves to it — so `readers` beside no readable `signers` is refused
   // as an unreadable list, which is exactly what the failure above already
   // says, in walgit's words, before this line is reached.
-  const readers = options.readers ? readReaders(repoId, moved.newOid, read) : null
+  const readers = options.readers ? readReaders(repoId, moved.newOid, read, options.admitsKeys) : null
   if (readers !== null && 'ok' in readers) return readers
   return { ok: true, signers: parsed.fingerprints, readers }
 }
@@ -406,15 +417,18 @@ function readReaders(
   repoId: string,
   oid: string,
   read: ListSource,
+  admitsKeys = false,
 ): string[] | Extract<SignerListVerdict, { ok: false }> | null {
   const file = read(oid, 'readers')
   if (!file.found) {
-    return file.absent ? null : refuse(repoId, 'unreadable-list', file.why, 'readers')
+    return file.absent ? null : refuse(repoId, 'unreadable-list', file.why, 'readers', admitsKeys)
   }
   const parsed = parseKeyList(file.text)
   // An empty Reader List is valid, unlike an empty Signer List: it loses
   // nothing, because Signers read without being listed (docs/adr/0026).
-  if (!parsed.ok) return refuse(repoId, 'unreadable-list', badLine(parsed), 'readers')
+  if (!parsed.ok) {
+    return refuse(repoId, 'unreadable-list', badLine(parsed), 'readers', admitsKeys)
+  }
   return parsed.fingerprints
 }
 
@@ -426,10 +440,11 @@ const refuse = (
   kind: ListRefusal,
   why: string,
   list: ListName,
+  admitsKeys = false,
 ): Extract<SignerListVerdict, { ok: false }> => ({
   ok: false,
   kind,
-  message: rejectionMessage(repoId, kind, why, list),
+  message: rejectionMessage(repoId, kind, why, list, admitsKeys),
 })
 
 /**
@@ -437,13 +452,21 @@ const refuse = (
  * one: it states what walgit found, the format it wanted, and the one thing to
  * do next — an agent that cannot act on a refusal has been told nothing.
  */
-function rejectionMessage(repoId: string, kind: ListRefusal, why: string, list: ListName): string {
+function rejectionMessage(
+  repoId: string,
+  kind: ListRefusal,
+  why: string,
+  list: ListName,
+  admitsKeys: boolean,
+): string {
   const what =
     list === 'readers'
       ? [
           `walgit could not read a Reader List out of what you pushed to ${SIGNERS_REF},`,
           `so it will not record one: an unreadable list would leave ${repoId} looking`,
-          'private to you and world-readable to the host.',
+          admitsKeys
+            ? 'readable to keys the host would refuse.'
+            : 'private to you and world-readable to the host.',
         ]
       : kind === 'empty-list'
         ? [
@@ -467,8 +490,12 @@ function rejectionMessage(repoId: string, kind: ListRefusal, why: string, list: 
           '',
           'Blank lines and `#` comments are ignored. A fingerprint is what',
           '`ssh-keygen -lf <key>` prints. An EMPTY `readers` file is valid and means the',
-          'Signer List reads it and nobody else; no `readers` file at all means the',
-          'repository is world-readable, as every repository is until someone writes one.',
+          ...(admitsKeys
+            ? ['Signer List reads it and no other key; so does no `readers` file at all.']
+            : [
+                'Signer List reads it and nobody else; no `readers` file at all means the',
+                'repository is world-readable, as every repository is until someone writes one.',
+              ]),
         ]
       : [
           `A Signer List is a COMMIT on ${SIGNERS_REF} whose tree holds a file named`,
@@ -545,6 +572,50 @@ export function describeSigner(signer: string | null, env: PushCertEnv = process
 }
 
 export type SignerGateVerdict = { ok: true } | { ok: false; kind: GateRefusal; message: string }
+
+/** Who the front door let in, on a server that admits keys (docs/adr/0032). */
+export type LetIn = { kind: 'admin' } | { kind: 'token' } | { kind: 'key'; fingerprint: string }
+
+/** `PUSHER_ENV`, as the front door writes it. */
+export function letInValue(letIn: LetIn): string {
+  return letIn.kind === 'key' ? letIn.fingerprint : letIn.kind
+}
+
+/** Read back in a hook. `null` is unset: the server admits no keys. */
+export function parseLetIn(value: string | undefined): LetIn | null {
+  if (value === undefined || value === '') return null
+  if (value === 'admin') return { kind: 'admin' }
+  if (isFingerprint(value)) return { kind: 'key', fingerprint: value }
+  // Anything else is judged by the list, as a one-repository token's list is.
+  return { kind: 'token' }
+}
+
+/** What the gate is told on a server that admits keys, beside the list. */
+export interface Pushed {
+  letIn: LetIn | null
+  /**
+   * Is a name with no list already a repository? Asked of a key only, and
+   * absent means yes.
+   */
+  taken?: boolean
+  /** The list this push writes, which is how a key claims a free name. */
+  listWritten?: readonly string[] | null
+}
+
+/**
+ * Does this Index hold a repository other than what this push has published
+ * of itself? `published` matters because git moves refs one at a time unless
+ * asked for `--atomic`, so a first push's branch can land before its list.
+ */
+export function nameTaken(
+  index: Pick<WalIndex, 'refs' | 'entries'>,
+  published: Readonly<Record<string, string>> = {},
+): boolean {
+  if (Object.keys(published).length === 0) {
+    return Object.keys(index.refs).length > 0 || index.entries.length > 0
+  }
+  return Object.entries(index.refs).some(([ref, oid]) => published[ref] !== oid)
+}
 
 /**
  * Which of the gate's two askings this is. It changes two sentences and no
@@ -683,6 +754,11 @@ function proposalsOpenTo(
  * disagrees with what this code can produce, and the two readings of that are
  * "the name is open, as it was before anyone claimed it" and "the name is
  * bricked, for everyone, forever". Only one of those has a way back.
+ *
+ * **On a server that admits keys** (`pushed.letIn`, docs/adr/0032) who was let
+ * in comes first. The admin token is not judged by the list; a one-repository
+ * token is judged only where it writes the list; and a key is held to more than
+ * the list (`checkKeyPush`).
  */
 export function checkSignerAllowed(
   repoId: string,
@@ -691,13 +767,24 @@ export function checkSignerAllowed(
   changes: readonly RefChange[],
   stage: GateStage = 'pre-receive',
   proposals: ProposalGate = { enabled: false, privateRepos: false, readers: null },
+  pushed: Pushed = { letIn: null },
 ): SignerGateVerdict {
+  const { letIn } = pushed
+  if (letIn?.kind === 'admin') return { ok: true }
+  if (letIn?.kind === 'key') {
+    return checkKeyPush(repoId, letIn.fingerprint, signer, claimed, changes, stage, proposals, pushed)
+  }
+  if (letIn?.kind === 'token' && !changes.some((c) => c.ref === SIGNERS_REF)) return { ok: true }
   if (claimed === null || claimed.length === 0) return { ok: true }
   if (signer.kind === 'signed' && claimed.includes(signer.fingerprint)) return { ok: true }
+  const kind = signer.kind === 'signed' ? 'not-listed' : signer.kind
+  if (letIn?.kind === 'token') {
+    return { ok: false, kind, message: tokenListMessage(repoId, signer, changes, stage) }
+  }
   if (mayPropose(signer, claimed, changes, proposals)) return { ok: true }
   return {
     ok: false,
-    kind: signer.kind === 'signed' ? 'not-listed' : signer.kind,
+    kind,
     message: heldMessage(
       repoId,
       signer,
@@ -706,6 +793,151 @@ export function checkSignerAllowed(
       proposalsOpenTo(signer, claimed, proposals),
     ),
   }
+}
+
+/**
+ * A push by an admitted key (docs/adr/0032). It is signed by the key it came in
+ * with. Then: a repository whose list names it takes the push; a reader pushes
+ * Proposals only; a repository without a list is closed; and a free name is
+ * made by a push that also writes a list naming the key.
+ *
+ * No refusal here says who can read the repository: on such a server, not
+ * anyone.
+ */
+function checkKeyPush(
+  repoId: string,
+  key: string,
+  signer: PushSigner,
+  claimed: readonly string[] | null,
+  changes: readonly RefChange[],
+  stage: GateStage,
+  proposals: ProposalGate,
+  { taken = true, listWritten = null }: Pushed,
+): SignerGateVerdict {
+  const held = claimed !== null && claimed.length > 0
+  const free = !held && !taken
+  const refused = (kind: GateRefusal, why: string[]): SignerGateVerdict => ({
+    ok: false,
+    kind,
+    message: keyedMessage(`walgit: refused — ${why[0]}`, why.slice(1), changes, stage),
+  })
+  const signing = [
+    'A push with a key is signed by that same key:',
+    '',
+    '    git -c gpg.format=ssh -c user.signingkey=<key> push --signed=yes <remote> <ref>',
+    ...(free ? ['', ...howToClaim(repoId)] : []),
+  ]
+  if (signer.kind === 'unsigned') {
+    return refused('unsigned', [`this push is not signed. You came in with ${key}.`, '', ...signing])
+  }
+  if (signer.kind === 'unverified') {
+    return refused('unverified', [
+      'walgit could not verify the signature on this push (a stale nonce, or a',
+      `signature it could not check). Push again. You came in with ${key}.`,
+      '',
+      ...signing,
+    ])
+  }
+  if (signer.fingerprint !== key) {
+    return refused('other-key', [
+      `this push is signed by another key, ${signer.fingerprint}.`,
+      `You came in with ${key}.`,
+      '',
+      ...signing,
+    ])
+  }
+  if (held) {
+    if (claimed.includes(key)) return { ok: true }
+    const proposal = changes.length > 0 && changes.every((c) => isProposalRef(c.ref))
+    if (proposal && proposals.enabled && proposals.readers?.includes(key)) return { ok: true }
+    return refused('not-listed', [
+      `${repoId}'s Signer List does not name your key, ${key}.`,
+      '',
+      ...(proposals.enabled && proposals.readers?.includes(key)
+        ? [
+            'It may read this repository, so it pushes Proposals and nothing else:',
+            '',
+            `    git push --signed=yes <remote> HEAD:${PROPOSALS_PREFIX}<branch>/<your-id>`,
+          ]
+        : ['A key pushes to a repository whose Signer List names it.']),
+    ])
+  }
+  if (taken) {
+    return refused('closed', [
+      `${repoId} is a repository with no Signer List, so no key pushes to it.`,
+      '',
+      'Push to a name nobody has, or ask for your key to be put on its list.',
+    ])
+  }
+  if (listWritten?.includes(key)) return { ok: true }
+  return refused('unclaimed', [
+    listWritten
+      ? `the Signer List in this push does not name your key, ${key}.`
+      : `nobody has ${repoId}, and this push does not claim it.`,
+    '',
+    ...howToClaim(repoId),
+  ])
+}
+
+/** The commands that make a free name a key's own, in one clone. */
+function howToClaim(repoId: string): string[] {
+  return [
+    `A key makes ${repoId} by one signed push of a branch and a Signer List naming it:`,
+    '',
+    "    blob=$(ssh-keygen -lf <key> | awk '{print $2}' | git hash-object -w --stdin)",
+    "    tree=$(printf '100644 blob %s\\tsigners\\n' \"$blob\" | git mktree)",
+    '    list=$(git commit-tree "$tree" -m claim)',
+    // One line, long as it is: git pads each `remote:` line with spaces, so a
+    // command continued with a backslash does not survive being copied.
+    `    git -c gpg.format=ssh -c user.signingkey=<key> push --atomic --signed=yes <remote> HEAD:refs/heads/main "$list":${SIGNERS_REF}`,
+  ]
+}
+
+/** A one-repository token changes the list only as a signer would. */
+function tokenListMessage(
+  repoId: string,
+  signer: PushSigner,
+  changes: readonly RefChange[],
+  stage: GateStage,
+): string {
+  const why =
+    signer.kind === 'signed'
+      ? `it is signed by ${signer.fingerprint}, which the list does not name.`
+      : signer.kind === 'unsigned'
+        ? 'it is not signed.'
+        : 'walgit could not verify its signature.'
+  return keyedMessage(
+    `walgit: refused — this push changes ${repoId}'s Signer List, and ${why}`,
+    [
+      'With this token the list is changed only by a push signed by a key it names,',
+      'and the admin token changes it unsigned. Branches and tags need no signature:',
+      'push them without the list.',
+    ],
+    changes,
+    stage,
+  )
+}
+
+/** The shape of a refusal on a server that admits keys. */
+function keyedMessage(
+  first: string,
+  rest: readonly string[],
+  changes: readonly RefChange[],
+  stage: GateStage,
+): string {
+  const refs = describeRefs(changes)
+  return [
+    first,
+    ...rest,
+    '',
+    ...(refs === null ? [] : [`This push would have written ${refs}.`]),
+    ...(stage === 'publish'
+      ? [
+          'The repository changed while the objects were uploading. Nothing named above',
+          'was written; a ref an earlier part of this push already published stays.',
+        ]
+      : ['Nothing was uploaded; the repository is unchanged.']),
+  ].join('\n')
 }
 
 /**

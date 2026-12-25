@@ -49,6 +49,7 @@ import {
   READ_VERDICT_PATH,
   REFS_PATH,
   MOVE_PROTECTED_ENV,
+  PUSHER_ENV,
   REFUSE_ENV,
   REJECT_HEADER,
   SERVED_HEADER,
@@ -83,6 +84,7 @@ import {
 } from './rate-limit'
 import type { ResolvedRepo } from './repo'
 import { resolveRepo } from './repo'
+import { letInValue, type LetIn } from './signers'
 import type { Claim, Provenance } from '../shared/wal-index'
 
 export type BackendRequest = {
@@ -682,9 +684,12 @@ function createRouter(deps: HttpHandlerDeps): (req: Request) => Promise<Response
 
   /**
    * May this admitted key make this request? `null` when it may: a read of one
-   * repository whose Signer List or Reader List names it. Everything else is a
-   * 403, and a repository it may not read is refused in one set of words, so
-   * the answer does not tell which names there are.
+   * repository whose Signer List or Reader List names it, or a push to such a
+   * repository or to a name nobody has, which the hooks then judge
+   * (`src/signers.ts`). Everything else is a 403, and a repository it may not
+   * read is refused in one set of words, so the answer does not tell which
+   * names there are. A push is refused already here, because the refs git asks
+   * for first are a read.
    */
   async function refuseKey(
     key: string,
@@ -694,26 +699,27 @@ function createRouter(deps: HttpHandlerDeps): (req: Request) => Promise<Response
     const refused = (message: string) => reject(403, 'unauthorized', `walgit: ${message}\n`)
     const target = scopeTargetOf(request.method, url.pathname, url.search)
     if (target.kind !== 'repo') {
-      return refused('a key reads a repository that names it, and is not accepted here')
+      return refused('a key reads and pushes a repository that names it, and is not accepted here')
     }
-    if (target.write) {
-      return refused(
-        url.pathname === MERGE_PATH
-          ? 'a key only reads; merge with a token'
-          : 'pushing with a key is not offered yet; push with a token',
-      )
+    if (target.write && url.pathname === MERGE_PATH) {
+      return refused('a key does not merge; merge with a token')
     }
     let claim: Claim | undefined
+    let free = false
     try {
       // `.git` is added so that exactly one is taken off again: `target.repo`
       // is already the id the routes below serve, and stripping it a second
       // time would judge one repository and serve another.
       const { repoId } = resolveRepo(deps.reposDir, `${target.repo}.git`)
       claim = await priv!.readClaim(repoId)
+      // A name nobody has takes a push. With nothing to ask, none is free.
+      if (!claim && target.write && deps.readRefs) {
+        free = Object.keys(await deps.readRefs(repoId)).length === 0
+      }
     } catch {
       claim = LOCKED
     }
-    if (claim?.signers.includes(key) || claim?.readers?.includes(key)) return null
+    if (free || claim?.signers.includes(key) || claim?.readers?.includes(key)) return null
     return refused('this key may not read that repository; no list there names it')
   }
 
@@ -1691,6 +1697,8 @@ function createRouter(deps: HttpHandlerDeps): (req: Request) => Promise<Response
       return administer(deps.admin, request, adminRoute[1]!, adminRoute[2])
     }
 
+    /** The admitted key this request came in with, if it came in with one. */
+    let key: string | null = null
     if (scoped.kind === 'scoped') {
       const target = scopeTargetOf(request.method, url.pathname, url.search)
       // `per-message` is a promise that each named repository is judged, and
@@ -1723,7 +1731,7 @@ function createRouter(deps: HttpHandlerDeps): (req: Request) => Promise<Response
       // No token. An admitted key is the other way in, and it reaches only
       // what `refuseKey` lets through. Everyone else gets the 401 that makes
       // git ask its credential helper.
-      const key = admittedKeyOf(request)
+      key = admittedKeyOf(request)
       if (key === null) return UNAUTHORIZED()
       const refused = await refuseKey(key, request, url)
       if (refused) return refused
@@ -2004,9 +2012,16 @@ function createRouter(deps: HttpHandlerDeps): (req: Request) => Promise<Response
       }
     }
 
-    // What `pre-receive` is told about this request: the refusal above, and
-    // whether its credential may move protected branches.
+    // What `pre-receive` is told about this request: the refusal above, whether
+    // its credential may move protected branches, and, where the server admits
+    // keys, who was let in (docs/adr/0032).
+    const letIn: LetIn | null = !keyed
+      ? null
+      : key !== null
+        ? { kind: 'key', fingerprint: key }
+        : { kind: scoped.kind === 'scoped' ? 'token' : 'admin' }
     const env = {
+      ...(letIn ? { [PUSHER_ENV]: letInValue(letIn) } : {}),
       ...(refusal ? { [REFUSE_ENV]: refusal } : {}),
       ...(mayMoveProtected(request, scoped) ? { [MOVE_PROTECTED_ENV]: '1' } : {}),
     }

@@ -1031,3 +1031,63 @@ describe('a push to a repository marked for deletion', () => {
     expect((await loadIndex(store, 'r')).etag).toBe(before.etag)
   })
 })
+
+// The second asking, on a server that admits keys (docs/adr/0032).
+describe('publishing a push made with a key', () => {
+  const KEY = `SHA256:${'A'.repeat(43)}`
+  const OTHER = `SHA256:${'B'.repeat(43)}`
+  const gated = { signerLists: true, letIn: { kind: 'key' as const, fingerprint: KEY } }
+  const list = change(SIGNERS_REF, ZERO_OID, OID_C)
+  const main = change('refs/heads/main', ZERO_OID, OID_A)
+  const claiming = (): PendingPush => ({
+    ...pending(),
+    signer: signedBy(KEY),
+    claim: { signers: [KEY], ts: '2026-12-25T00:00:00.000Z' },
+  })
+
+  test('claims a free name', async () => {
+    const store = new MemoryStore()
+    const result = await publishPush(store, 'r', claiming(), [main, list], gated)
+    expect(result.ok).toBe(true)
+    expect((await loadIndex(store, 'r')).index.claim?.signers).toEqual([KEY])
+  })
+
+  test('claims it where the branch is published before the list', async () => {
+    const store = new MemoryStore()
+    expect((await publishPush(store, 'r', claiming(), [main], gated)).ok).toBe(true)
+    const later = { ...claiming(), entry: null, published: { 'refs/heads/main': OID_A } }
+    expect((await publishPush(store, 'r', later, [list], gated)).ok).toBe(true)
+  })
+
+  test('refuses a name somebody else took while the objects uploaded', async () => {
+    const store = new MemoryStore()
+    await publishPush(store, 'r', pending(), [change('refs/heads/theirs', ZERO_OID, OID_B)])
+
+    const result = await publishPush(store, 'r', claiming(), [main, list], gated)
+    expect(result).toMatchObject({ ok: false, reason: 'not-allowed', kind: 'closed' })
+    expect((await loadIndex(store, 'r')).index.claim).toBeUndefined()
+  })
+
+  test('refuses a key the list dropped while the objects uploaded', async () => {
+    const store = new MemoryStore()
+    const theirs = { ...pending(), claim: { signers: [OTHER], ts: '2026-12-24T00:00:00.000Z' } }
+    await publishPush(store, 'r', theirs, [list])
+
+    const push = { ...pending('repos/r/wal/000000000002-Y.pack'), signer: signedBy(KEY) }
+    const result = await publishPush(store, 'r', push, [main], gated)
+    expect(result).toMatchObject({ ok: false, reason: 'not-allowed', kind: 'not-listed' })
+  })
+
+  test('holds a token to the list only where it writes it', async () => {
+    const store = new MemoryStore()
+    await publishPush(store, 'r', claiming(), [list])
+    const token = { signerLists: true, letIn: { kind: 'token' as const } }
+    const unsigned = { ...pending('repos/r/wal/000000000002-Y.pack'), signer: anonymous }
+
+    expect((await publishPush(store, 'r', unsigned, [main], token)).ok).toBe(true)
+    const moved = change(SIGNERS_REF, OID_C, OID_B)
+    expect(await publishPush(store, 'r', unsigned, [moved], token)).toMatchObject({ ok: false })
+    const admin = { signerLists: true, letIn: { kind: 'admin' as const } }
+    expect((await publishPush(store, 'r', unsigned, [moved], admin)).ok).toBe(true)
+  })
+})

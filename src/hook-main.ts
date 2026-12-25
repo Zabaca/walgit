@@ -19,13 +19,26 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 
 import { capabilitiesFrom } from '../shared/capabilities'
-import { HOOK_FAULT_PREFIX, MOVE_PROTECTED_ENV, REFUSE_ENV, ZERO_OID } from '../shared/protocol'
+import {
+  HOOK_FAULT_PREFIX,
+  MOVE_PROTECTED_ENV,
+  PUSHER_ENV,
+  REFUSE_ENV,
+  ZERO_OID,
+} from '../shared/protocol'
 import { detachedStdio } from './detached-log'
 import { publishConfigFromEnv } from './announce'
 import { appendOnlyEnabled, checkAppendOnly } from './append-only'
 import { configuredThreshold, isCompactionDue } from './compact'
 import { checkSize, limitsEnforced, limitsOf, liveBytes } from './limits'
-import { clearPending, invocationId, markConsumed, readPending, sweepPending } from './pending'
+import {
+  clearPending,
+  invocationId,
+  markConsumed,
+  markPublished,
+  readPending,
+  sweepPending,
+} from './pending'
 import { privateReposEnabled } from './private'
 import { protectedBranchesFrom, protectedRefusal } from './protected-branches'
 import {
@@ -48,6 +61,8 @@ import {
   checkSignerList,
   describeSigner,
   gitListSource,
+  nameTaken,
+  parseLetIn,
   signerListsEnabled,
 } from './signers'
 import { requireStore, storeFromEnv } from './store-env'
@@ -153,7 +168,22 @@ async function main(): Promise<number> {
     // the push lands. Here is where a refusal is free; there is where it is
     // true. See `publishPush`.
     if (signerListsEnabled()) {
-      const claim = (await index()).claim
+      const held = await index()
+      const claim = held.claim
+      // Who the front door let in, where the server admits keys (docs/adr/0032).
+      // A key making a free name is judged by the list this push writes, so that
+      // one is read first.
+      const letIn = parseLetIn(process.env[PUSHER_ENV])
+      const taken = nameTaken(held)
+      let listWritten: string[] | null = null
+      if (letIn?.kind === 'key' && !claim && !taken) {
+        const written = checkSignerList(repoId, changes, gitListSource(gitDir))
+        if (!written.ok) {
+          process.stderr.write(`${written.message}\n`)
+          return 1
+        }
+        listWritten = written.signers
+      }
       // Proposals widen this one verdict and nothing else (docs/adr/0018): a
       // push whose refs are ALL under `refs/walgit/proposals/` is judged by who
       // may READ this name rather than by who may write it. The Reader List
@@ -170,6 +200,7 @@ async function main(): Promise<number> {
           privateRepos: privateReposEnabled(process.env),
           readers: claim?.readers ?? null,
         },
+        { letIn, taken, listWritten },
       )
       if (!verdict.ok) {
         process.stderr.write(`${verdict.message}\n`)
@@ -253,6 +284,7 @@ async function main(): Promise<number> {
     if (signerListsEnabled()) {
       const verdict = checkSignerList(repoId, changes, gitListSource(gitDir), {
         readers: privateReposEnabled(process.env),
+        admitsKeys: parseLetIn(process.env[PUSHER_ENV]) !== null,
       })
       if (!verdict.ok) {
         process.stderr.write(`${verdict.message}\n`)
@@ -348,10 +380,12 @@ async function main(): Promise<number> {
           provenance: pending.provenance,
           claim: pending.claim,
           signer: pending.signer,
+          published: pending.published,
         }
       : pending
     const result = await publishPush(store, repoId, toPublish, changes, {
       signerLists: signerListsEnabled(),
+      letIn: parseLetIn(process.env[PUSHER_ENV]),
       proposals: {
         enabled: proposalsEnabled(),
         privateRepos: privateReposEnabled(process.env),
@@ -362,6 +396,7 @@ async function main(): Promise<number> {
       return 1
     }
     if (toPublish.entry) markConsumed(gitDir, invocation)
+    markPublished(gitDir, changes, invocation)
     fault('after-cas')
     return 0
   }

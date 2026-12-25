@@ -205,7 +205,7 @@ How a reader proves a key over smart-HTTP, where git signs nothing on fetch. The
 _Avoid_: login, token (there is none; the signature is the credential), auth
 
 **Admitted key**:
-A key a server that asks for a credential lets in: its fingerprint is in `WALGIT_ADMITTED_KEYS`. It proves itself by the Read Challenge and reads a repository only where the Signer List or Reader List names it; it pushes nowhere and reaches nothing else. On a server with the setting a token is judged by its own grant and not by the lists. It needs `WALGIT_SIGNER_LISTS`, `WALGIT_PUSH_CERT_SEED`, `WALGIT_PRIVATE_REPOS` and the object store, and means nothing on a Public deployment (ADR-0032).
+A key a server that asks for a credential lets in: its fingerprint is in `WALGIT_ADMITTED_KEYS`. It proves itself by the Read Challenge and reads a repository only where the Signer List or Reader List names it. It pushes where the Signer List names it, by a push signed with that same key; a key that is only a reader pushes Proposals. It claims a name nobody has by a push that also writes a list naming it, and a repository without a list is closed to it. It reaches nothing else. On a server with the setting a token is judged by its own grant and not by the lists: the admin token writes any list, which is how a repository is handed to a key and taken back, and a one-repository write token is judged by the list only where it changes it. It needs `WALGIT_SIGNER_LISTS`, `WALGIT_PUSH_CERT_SEED`, `WALGIT_PRIVATE_REPOS` and the object store, and means nothing on a Public deployment (ADR-0032).
 _Avoid_: identity, user, account, allowed signer
 
 ## Proposals (ADR-0018)

@@ -1343,8 +1343,8 @@ in (docs/adr/0032): `SHA256:…` fingerprints, separated by commas or
 whitespace. A request with no token and the signature the credential helper
 sends, made by one of those keys, **reads** (clone, fetch, provenance, browse,
 Proposals) a repository only where its Signer List or Reader List names that
-key. Anywhere else it is 403, in the same words whether the name exists or not.
-It does not push (not offered yet), merge, use the admin routes, the repository
+key, and **pushes** as below. Anywhere else it is 403, in the same words whether
+the name exists or not. It does not merge, use the admin routes, the repository
 list, MCP or the event stream. Everyone else gets the usual 401. Once per
 machine, with `@zabaca/agentgit` installed:
 
@@ -1353,9 +1353,34 @@ git config --global --replace-all credential.https://<host>.helper ''
 git config --global --add credential.https://<host>.helper '!agentgit credential'
 ```
 
+**Push.** A key pushes to a repository whose Signer List names it, with `git push
+--signed=yes` and the same key it came in with (`gpg.format ssh` and
+`user.signingkey`, which the helper reads too). Unsigned, or signed by another
+key, it is refused before anything is uploaded. A key that is only a reader
+pushes nothing but Proposals, where the server takes them. A repository without
+a list, or whose list does not name the key, refuses it already where git asks
+for the refs.
+
+**Claim.** A key makes a repository by pushing to a name nobody has. That signed
+push also writes `refs/walgit/signers` with a list naming the key:
+
+```sh
+# in your repository, with what you want on main committed
+blob=$(ssh-keygen -lf ~/.ssh/id_ed25519.pub | awk '{print $2}' | git hash-object -w --stdin)
+tree=$(printf '100644 blob %s\tsigners\n' "$blob" | git mktree)
+list=$(git commit-tree "$tree" -m claim)
+git push --atomic --signed=yes https://<host>/<name>.git HEAD:refs/heads/main "$list":refs/walgit/signers
+```
+
+**Hand over.** The admin token does on a claimed repository all it does on one
+without a list, so it gives an existing repository to a key, and takes it back,
+by pushing a new commit on `refs/walgit/signers`, unsigned.
+
 With the setting, **a token is judged by its own grant and not by the lists**:
-the admin token reads every repository and a one-repository token reads its
-own, also one with a Reader List.
+the admin token reads and pushes every repository, and a one-repository token
+its own, also one with a Reader List. A one-repository write token pushes
+branches and tags unsigned where there is a Signer List; the list itself it
+changes only by a push a listed key signed.
 
 It needs `WALGIT_SIGNER_LISTS`, `WALGIT_PUSH_CERT_SEED`, `WALGIT_PRIVATE_REPOS`
 and the object store. With one missing nobody is let in by a key and the server

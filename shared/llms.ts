@@ -92,7 +92,7 @@ export function renderLlms(
         host +
         '/my-thing.git`.' +
         (caps.admittedKeys
-          ? ' A key this server admits reads the repositories that name it, with no token: *Read with a key*, below.'
+          ? ' A key this server admits reads and pushes the repositories that name it, with no token: *Read with a key*, below.'
           : ''),
     )
   }
@@ -295,8 +295,13 @@ ${
 authentication and buys no access by itself: an unsigned push lands exactly as a
 signed one does, to the same names, with the same rules, on every name nobody
 has claimed — which is every name until someone writes a Signer List for one. A
-name that has written one takes pushes from the keys that list names and refuses
-everything else, saying so in the refusal.${
+name that has written one takes ${
+        caps.admittedKeys
+          ? `a key's push only where that list names it, saying
+so in the refusal; a token's push is its own grant's (*Push with a key*, below).`
+          : `pushes from the keys that list names and refuses
+everything else, saying so in the refusal.`
+      }${
         caps.namesCanBePrivate
           ? ` Reads are gated only where a name
 has written a **Reader List** — *Keep a name private*, below — and`
@@ -362,7 +367,15 @@ Every name here is free until somebody claims it, and claiming one is a push. A
 repository that has written a **Signer List** to \`${SIGNERS_REF}\` takes
 pushes signed by the keys that list names and refuses everything else, saying
 so. A name nobody has written one for refuses nothing.
-
+${
+  caps.admittedKeys
+    ? `
+**On this server that is the rule for keys**, not for tokens, and a key is held
+to more than this section says: read *Push with a key*, below, before claiming
+or pushing with one.
+`
+    : ''
+}
 The list is a commit whose tree holds a file called \`signers\`: one SSH key
 fingerprint per line, blank lines and \`#\` comments ignored. A fingerprint is
 what \`ssh-keygen -lf <key>\` prints.
@@ -613,9 +626,44 @@ git config --global --add credential.https://${host}.helper '!agentgit credentia
 Both lines, the empty one first: it clears every helper git would otherwise
 inherit for this host. After that \`git clone\` and \`git fetch\` need nothing typed.
 
-A key does not push (pushing with a key is not offered yet), merge, list the
-repositories, use MCP or watch the event stream: those take a token. A token is
-judged by its own grant and not by these lists.
+A key does not merge, list the repositories, use MCP or watch the event stream:
+those take a token.
+
+## Push with a key
+
+A key pushes to a repository whose \`signers\` names it. The push is signed by
+the same key the request came in with, so set \`user.signingkey\`, which the
+helper reads too:
+
+\`\`\`sh
+git config --global gpg.format ssh
+git config --global user.signingkey ~/.ssh/id_ed25519
+git push --signed=yes https://${host}/$NAME.git HEAD:refs/heads/main
+\`\`\`
+
+Unsigned, or signed by another key, it is refused before anything is uploaded. A
+key that is only in \`readers\` pushes nothing${caps.proposals ? ' but Proposals' : ''}.
+
+**Claim a name** by pushing to one nobody has. That one signed push also writes
+\`${SIGNERS_REF}\` with a list that names your key:
+
+\`\`\`sh
+# in your repository, with what you want on main committed
+blob=$(ssh-keygen -lf ~/.ssh/id_ed25519.pub | awk '{print $2}' | git hash-object -w --stdin)
+tree=$(printf '100644 blob %s\\tsigners\\n' "$blob" | git mktree)
+list=$(git commit-tree "$tree" -m claim)
+git push --atomic --signed=yes https://${host}/$NAME.git HEAD:refs/heads/main "$list":${SIGNERS_REF}
+\`\`\`
+
+A repository that is already there without a list is closed to keys.
+
+**Hand over** with the admin token, whose pushes are not judged by the list: it
+pushes a new commit on \`${SIGNERS_REF}\` naming the key that now holds the
+name, unsigned. That gives an existing repository to a key, and takes it back.
+
+A one-repository write token pushes branches and tags unsigned, list or no list.
+It changes the list only as a signer would: by a push a listed key signed.
+Reading is judged the same way: a token by its own grant, never by these lists.
 `
     : ''
 
@@ -652,8 +700,9 @@ there is no number to wait for and no record beyond the ref.
 
 ${
   caps.admittedKeys
-    ? `- **A proposal is a push, so it takes a token.** A key does not push. On a
-  name with a Reader List, the key that signs must be on it or be a Signer.`
+    ? `- **A proposal is a push.** A key in a name's \`readers\` or \`signers\` may
+  propose, signing with that key. With a token, the key that signs must be on a
+  Reader List or be a Signer, where the name has one.`
     : `- **Whoever may read may propose.** On a world-readable name that is anyone
   whose push is signed; on a Private one it is the Reader List and the Signers.
   There is no third list to be added to.`
