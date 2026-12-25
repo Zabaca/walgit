@@ -348,3 +348,11 @@ describe('every setting the container reads is one the Worker forwards', () => {
     expect(missing).toEqual([])
   })
 })
+
+test('the admitted keys reach the container, and unset they are not there', () => {
+  // The signature is verified in the container (docs/adr/0032).
+  expect(containerEnv({ WALGIT_ADMITTED_KEYS: 'SHA256:x' })).toEqual({
+    WALGIT_ADMITTED_KEYS: 'SHA256:x',
+  })
+  expect(containerEnv({})).toEqual({})
+})

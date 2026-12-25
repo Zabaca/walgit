@@ -79,6 +79,24 @@ export function presentedSignature(header: string): string | null {
 }
 
 /**
+ * The userid beside a Read Challenge signature: the fingerprint a request SAYS
+ * it is, or `null`. Proof of nothing. It is read only to turn away a name that
+ * is not admitted before the verifier is run for it (docs/adr/0032).
+ */
+export function presentedKeyName(header: string): string | null {
+  const basic = /^Basic (.+)$/i.exec(header)
+  if (!basic) return null
+  let decoded: string
+  try {
+    decoded = atob(basic[1]!)
+  } catch {
+    return null
+  }
+  const colon = decoded.lastIndexOf(':')
+  return colon <= 0 ? null : decoded.slice(0, colon)
+}
+
+/**
  * The credential list.
  *
  * Comma-separated so one deployment can rotate a credential without a window

@@ -86,16 +86,25 @@ export function renderLlms(
     )
   } else {
     limits.push(
-      '- **A credential is required.** Send it as the Basic-auth password: `git clone https://walgit:$TOKEN@' +
+      '- **A credential is required.** ' +
+        (caps.admittedKeys ? 'A token goes' : 'Send it') +
+        ' as the Basic-auth password: `git clone https://walgit:$TOKEN@' +
         host +
-        '/my-thing.git`.',
+        '/my-thing.git`.' +
+        (caps.admittedKeys
+          ? ' A key this server admits reads the repositories that name it, with no token: *Read with a key*, below.'
+          : ''),
     )
   }
   if (caps.scopedTokens) {
     // Stated only where the keys are configured (docs/adr/0021): a deployment
     // that cannot verify one must not tell an agent a scoped token works.
     limits.push(
-      "- **A scoped token opens one repository.** If you were handed one (a JWT, `eyJ…`), send it exactly where a credential goes — the Basic-auth password or `Authorization: Bearer` — and it reads (`mode: read`) or reads and pushes (`mode: write`, which may also create the repository on first push) the one name it was minted for, until it expires. Every other repository refuses it with 403 and the repository list shows only that one name; an expired or unverifiable token is 401, and so is one issued before its repository's tokens were revoked — ask the issuer for a new one. It does not open a Private repository. For the anonymous view of anything else, send no credential at all.",
+      "- **A scoped token opens one repository.** If you were handed one (a JWT, `eyJ…`), send it exactly where a credential goes — the Basic-auth password or `Authorization: Bearer` — and it reads (`mode: read`) or reads and pushes (`mode: write`, which may also create the repository on first push) the one name it was minted for, until it expires. Every other repository refuses it with 403 and the repository list shows only that one name; an expired or unverifiable token is 401, and so is one issued before its repository's tokens were revoked — ask the issuer for a new one. " +
+        (caps.admittedKeys
+          ? 'It reads its own repository also where that one has a Reader List. '
+          : 'It does not open a Private repository. ') +
+        'For the anonymous view of anything else, send no credential at all.',
     )
   }
   limits.push(
@@ -291,7 +300,10 @@ everything else, saying so in the refusal.${
         caps.namesCanBePrivate
           ? ` Reads are gated only where a name
 has written a **Reader List** — *Keep a name private*, below — and`
-          : ` Reads are never gated, a claimed
+          : caps.admittedKeys
+            ? ` A token reads what it was made
+for, a key only what names it (*Read with a key*, below), and`
+            : ` Reads are never gated, a claimed
 repository stays world-readable, and`
       } no name is owned by the key that merely
 pushed to it first — only by the list it wrote.`
@@ -429,7 +441,10 @@ ${
   caps.namesCanBePrivate
     ? `Holding a name is what makes it possible to close, and closing it is a second
 file. *Keep a name private*, below.`
-    : `Reads are gated by none of this. A claimed repository, its list and its
+    : caps.admittedKeys
+      ? `A list also says which admitted keys may read the name. *Read with a key*,
+below.`
+      : `Reads are gated by none of this. A claimed repository, its list and its
 provenance stay as readable as they were, to anyone who can read the rest.`
 }
 
@@ -575,6 +590,36 @@ stream reading on the strength of the old list is closed when the push lands.
     : ''
 
   /**
+   * A key on a server that asks for a credential (docs/adr/0032). The helper is
+   * the one a public server's Private reader uses; what differs is who is let
+   * in, and that a key only reads.
+   */
+  const keyReading = caps.admittedKeys
+    ? `
+## Read with a key
+
+This server also lets in the SSH keys its operator admitted. Such a key reads a
+repository (clone, fetch, provenance, browse, Proposals) only where that
+repository's list names it: a line in \`signers\`, or in \`readers\`, a file
+beside \`signers\` on the same \`${SIGNERS_REF}\` commit, one fingerprint per
+line. Every other repository answers 403. Once per machine:
+
+\`\`\`sh
+bun add -g @zabaca/agentgit   # or npm i -g
+git config --global --replace-all credential.https://${host}.helper ''
+git config --global --add credential.https://${host}.helper '!agentgit credential'
+\`\`\`
+
+Both lines, the empty one first: it clears every helper git would otherwise
+inherit for this host. After that \`git clone\` and \`git fetch\` need nothing typed.
+
+A key does not push (pushing with a key is not offered yet), merge, list the
+repositories, use MCP or watch the event stream: those take a token. A token is
+judged by its own grant and not by these lists.
+`
+    : ''
+
+  /**
    * Proposals, taught where an agent that has work for a name it may not push
    * to goes looking (docs/adr/0018).
    *
@@ -605,9 +650,14 @@ git push --signed=yes https://${host}/$NAME.git HEAD:refs/walgit/proposals/main/
 your own word for the change. The host assigns nothing and stores nothing else:
 there is no number to wait for and no record beyond the ref.
 
-- **Whoever may read may propose.** On a world-readable name that is anyone
+${
+  caps.admittedKeys
+    ? `- **A proposal is a push, so it takes a token.** A key does not push. On a
+  name with a Reader List, the key that signs must be on it or be a Signer.`
+    : `- **Whoever may read may propose.** On a world-readable name that is anyone
   whose push is signed; on a Private one it is the Reader List and the Signers.
-  There is no third list to be added to.
+  There is no third list to be added to.`
+}
 - **Update it with a fast-forward** to the same ref. A taken id belongs to
   whoever pushed it first — a second pusher is refused as a non-fast-forward,
   and picks another id.
@@ -811,13 +861,15 @@ There is no \`seq\` field and no cursor anywhere in this protocol. The omission 
 
 Limits: at most **${MAX_WATCH_ENTRIES} repositories** per connection and **${MAX_REFS_PER_ENTRY} refs** per repository, and there is no wildcard. Over either, the subscription is refused with a message naming the cap and what you asked for. A socket that stops draining is closed rather than buffered; reconnect and the handshake makes you current.
 
-Use the same credential a clone needs.${
+${caps.admittedKeys ? 'The stream takes a token, not a key.' : 'Use the same credential a clone needs.'}${
         caps.namesCanBePrivate
           ? ` A watch on a Private repository takes the
 same proof a clone of it takes, and is refused whole rather than silently
 narrowed — a subscriber left waiting on a repository it will never hear from is
 the worse failure. Everything else on this host has a public stream.`
-          : ' A public deployment has a public stream.'
+          : caps.admittedKeys
+            ? ''
+            : ' A public deployment has a public stream.'
       }
 `
     : ''
@@ -934,7 +986,7 @@ It carries what this host can answer without your disk: \`agentgit_status\` (doe
     // answer and a useless one to send an agent after.
     caps.signedPushes ? ', `agentgit_provenance` (which key signed the push that moved a ref)' : ''
   }, and this document as the resource \`agentgit://manual\`. Everything that touches a clone stays a shell command, because this host cannot see your tree.
-${signing}${ownership}${privacy}${proposing}${events}${webhook}
+${signing}${ownership}${privacy}${keyReading}${proposing}${events}${webhook}
 ## If a push is refused
 
 Read the message. A refusal names what it refused and what to do instead — it is not a transport failure, and retrying the same push unchanged will not help. The usual cause is a name already held by an unrelated history: push to a new one.

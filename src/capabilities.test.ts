@@ -290,6 +290,7 @@ test('an unconfigured deployment advertises nothing, and says so in every field'
     namesCanRefuse: false,
     namesCanBeClaimed: false,
     namesCanBePrivate: false,
+    admittedKeys: false,
     proposals: false,
     web: false,
     scopedTokens: false,
@@ -372,5 +373,28 @@ describe('the admin routes flag', () => {
     // The flag is independent of every other capability.
     expect(caps({ WALGIT_TOKEN_PUBLIC_KEYS: 'x' }).admin).toBe(false)
     expect(caps({ WALGIT_MERGE: '1' }).admin).toBe(false)
+  })
+})
+
+/** A server that asks for a credential and names keys (docs/adr/0032). */
+describe('admittedKeys', () => {
+  const ON: CapabilityEnv = {
+    WALGIT_SIGNER_LISTS: '1',
+    WALGIT_PUSH_CERT_SEED: 'nonce-seed',
+    WALGIT_PRIVATE_REPOS: 'read-seed',
+    WALGIT_ADMITTED_KEYS: `SHA256:${'a'.repeat(43)}`,
+  }
+
+  test('is on with the setting and everything it needs, and namesCanBePrivate stays off', () => {
+    expect(caps(ON).admittedKeys).toBe(true)
+    expect(caps(ON).namesCanBePrivate).toBe(false)
+  })
+
+  test('is off with anything missing, with no fingerprint, and on a public server', () => {
+    for (const name of Object.keys(ON) as (keyof CapabilityEnv)[]) {
+      expect(caps({ ...ON, [name]: undefined }).admittedKeys).toBe(false)
+    }
+    expect(caps({ ...ON, WALGIT_ADMITTED_KEYS: 'not-a-key' }).admittedKeys).toBe(false)
+    expect(caps({ ...ON, WALGIT_PUBLIC: '1' }).admittedKeys).toBe(false)
   })
 })

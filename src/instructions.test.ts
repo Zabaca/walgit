@@ -466,3 +466,21 @@ describe('the claimed window', () => {
     expect(text).not.toContain('A claimed one')
   })
 })
+
+describe('a server that admits keys (docs/adr/0032)', () => {
+  const KEYED: CapabilityEnv = { ...LIMITS, ...EVENTS, ...SEED, ...GATE, ...PRIVATE }
+  const KEY = { WALGIT_ADMITTED_KEYS: `SHA256:${'a'.repeat(43)}` }
+  const render = (env: CapabilityEnv) => renderInstructions('https://walgit.example', caps(env))
+
+  test('says a key reads too, inside the byte budget', () => {
+    const text = render({ ...KEYED, ...KEY, WALGIT_APPEND_ONLY: '1' })
+    expect(text.replace(/\s+/g, ' ')).toContain('A key it admits also reads')
+    expect(text).not.toContain('the username is ignored')
+    expect(new TextEncoder().encode(text).length).toBeLessThan(3000)
+  })
+
+  test('and says nothing of it without the setting', () => {
+    expect(render(KEYED)).toContain('the username is ignored')
+    expect(render(KEYED)).not.toContain('admits')
+  })
+})

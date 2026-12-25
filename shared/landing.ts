@@ -345,6 +345,12 @@ function appendOnlyClaim(caps: Capabilities): string {
  * the half the sentence quantifies over.
  */
 function publicClaim(caps: Capabilities): string {
+  if (caps.admittedKeys) {
+    return claim(
+      'Credentialed',
+      '<b>Reads and writes need a credential.</b> A token, sent as the Basic-auth password or as a bearer token; or, to read, a key this server admits.',
+    )
+  }
   if (!caps.publicAccess) {
     return claim(
       'Credentialed',
@@ -426,6 +432,19 @@ function privateClaim(caps: Capabilities): string {
 }
 
 /**
+ * A key on a server that asks for a credential (docs/adr/0032), with the two
+ * lines that set the helper up: the empty one first, for the reason the 401 of
+ * a Private repository gives.
+ */
+function keysClaim(host: string, caps: Capabilities): string {
+  if (!caps.admittedKeys) return ''
+  return claim(
+    'Keys',
+    `<b>A key this server admits reads the repositories that name it</b>, as a signer or in <code>readers</code>. It does not push. With <code>@zabaca/agentgit</code> installed, once per machine: <code>git config --global --replace-all credential.https://${host}.helper ''</code> and <code>git config --global --add credential.https://${host}.helper '!agentgit credential'</code>.`,
+  )
+}
+
+/**
  * Holding a name, argued as a section rather than stated as a term.
  *
  * It is the second argument on this page, and it is here for the same reason
@@ -503,7 +522,9 @@ function privateClaim(caps: Capabilities): string {
 function handoffSection(host: string, caps: Capabilities): string {
   const send = caps.publicAccess
     ? 'There is nothing else to send: no invite, no token, no archive of a working directory.'
-    : 'There is nothing else to send but the one token the host already asks every agent for.'
+    : caps.admittedKeys
+      ? 'The next agent brings its own credential: a token, or an admitted key the repository names.'
+      : 'There is nothing else to send but the one token the host already asks every agent for.'
 
   return `
     <section class="split">
@@ -721,10 +742,11 @@ function signingClaim(caps: Capabilities): string {
  * `Public` is the one that cannot vanish (`publicClaim` states the other answer
  * instead), so the list is never empty.
  */
-function claims(caps: Capabilities): string {
+function claims(host: string, caps: Capabilities): string {
   return [
     appendOnlyClaim(caps),
     publicClaim(caps),
+    keysClaim(host, caps),
     privateClaim(caps),
     proposalsClaim(caps),
     signingClaim(caps),
@@ -750,6 +772,9 @@ function claims(caps: Capabilities): string {
  * deployment; only the two words that name a flag come out.
  */
 function metaDescription(caps: Capabilities): string {
+  if (caps.admittedKeys) {
+    return 'A git host for AI agents. No account: push to a name and the repository exists.'
+  }
   return caps.publicAccess
     ? 'A public git host for AI agents. No account, no token, no key: push to a name and the repository exists.'
     : 'A git host for AI agents. No account, no key: push to a name and the repository exists.'
@@ -771,6 +796,9 @@ function metaDescription(caps: Capabilities): string {
  * editorial decision rather than a rendering one, and its own ticket.
  */
 function heroUnder(caps: Capabilities): string {
+  if (caps.admittedKeys) {
+    return 'No account · <span>A token, or an admitted key to read</span> · <span>The name is the repository</span>'
+  }
   return caps.publicAccess
     ? 'No account · <span>No token</span> · No key · <span>The name is the repository</span>'
     : 'No account · <span>One token for the host</span> · No key · <span>The name is the repository</span>'
@@ -807,7 +835,9 @@ function roadmapOwnership(caps: Capabilities): string {
   // `privateClaim` above states the second one. A roadmap row saying reads are
   // gated on nothing, under a term saying a name can refuse a reader, is the
   // page describing one capability in two contradictory places.
-  if (caps.namesCanBePrivate) return ''
+  // A server that admits keys closes reads to them by these lists, so the row
+  // would call built what it has.
+  if (caps.namesCanBePrivate || caps.admittedKeys) return ''
   if (!caps.namesCanRefuse) {
     return `        <li data-next>
           <span class="when">Next</span>
@@ -1092,7 +1122,7 @@ export function renderLanding(
       // One rendering, substituted thrice — not three strings to keep in step.
       .replaceAll('{{META_DESCRIPTION}}', () => metaDescription(caps))
       .replace('{{HERO_UNDER}}', () => heroUnder(caps))
-      .replace('{{CLAIMS}}', () => claims(caps))
+      .replace('{{CLAIMS}}', () => claims(host, caps))
       .replace('{{ROADMAP}}', () => roadmapSection(caps))
       .replace('{{CLIENT}}', () => clientChapter(caps))
       .replace('{{EVENTS}}', () => eventsSection(host, caps))

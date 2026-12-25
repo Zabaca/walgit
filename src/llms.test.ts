@@ -782,3 +782,41 @@ describe('the claimed window', () => {
     expect(doc).not.toContain('7 days')
   })
 })
+
+describe('a server that admits keys (docs/adr/0032)', () => {
+  const KEYED: CapabilityEnv = {
+    WALGIT_SIGNER_LISTS: '1',
+    WALGIT_PUSH_CERT_SEED: 'nonce-seed',
+    WALGIT_PRIVATE_REPOS: 'read-seed',
+    WALGIT_TOKEN_PUBLIC_KEYS: 'k',
+    WALGIT_PROPOSALS: '1',
+    WALGIT_EVENTS_URL: 'https://walgit.example',
+    WALGIT_EVENTS_TOKEN: 'events',
+  }
+  const KEY = { WALGIT_ADMITTED_KEYS: `SHA256:${'a'.repeat(43)}` }
+  const flat = (env: CapabilityEnv) => renderLlms(HOST, caps(env)).replace(/\s+/g, ' ')
+  const stale = [
+    'It does not open a Private repository',
+    'Reads are never gated',
+    'Reads are gated by none of this',
+    'Use the same credential a clone needs',
+    'Whoever may read may propose',
+    'A public deployment has a public stream',
+  ]
+
+  test('says what a key reads, with the helper lines', () => {
+    const doc = flat({ ...KEYED, ...KEY })
+    expect(doc).toContain('## Read with a key')
+    expect(doc).toContain(`credential.https://${HOST}.helper ''`)
+    expect(doc).toContain(`credential.https://${HOST}.helper '!agentgit credential'`)
+    for (const sentence of stale) expect(doc).not.toContain(sentence)
+  })
+
+  test('and says nothing of it without the setting', () => {
+    const doc = flat(KEYED)
+    expect(doc).not.toContain('Read with a key')
+    expect(doc).not.toContain('admitted')
+    expect(doc).not.toContain('agentgit credential')
+    for (const sentence of stale) expect(doc).toContain(sentence)
+  })
+})

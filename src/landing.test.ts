@@ -1485,3 +1485,39 @@ describe('the claimed window', () => {
     expect(html).not.toContain('once claimed')
   })
 })
+
+describe('a server that admits keys (docs/adr/0032)', () => {
+  const KEYED: CapabilityEnv = {
+    WALGIT_SIGNER_LISTS: '1',
+    WALGIT_PUSH_CERT_SEED: 'nonce-seed',
+    WALGIT_PRIVATE_REPOS: 'read-seed',
+    WALGIT_TOKEN_PUBLIC_KEYS: 'k',
+    WALGIT_PROPOSALS: '1',
+    WALGIT_EVENTS_URL: 'https://walgit.example',
+    WALGIT_EVENTS_TOKEN: 'events',
+  }
+  const KEY = { WALGIT_ADMITTED_KEYS: `SHA256:${'a'.repeat(43)}` }
+  const stale = [
+    'no per-repository privacy',
+    'One token for the host',
+    'the one token the host already asks',
+    'No account, no key',
+    '<h3>Private</h3>',
+    'not built yet',
+  ]
+
+  test('says what a key reads, with the helper lines', () => {
+    const html = renderLanding(HOST, caps({ ...KEYED, ...KEY }))
+    expect(html).toContain('A key this server admits reads the repositories that name it')
+    expect(html).toContain(`credential.https://${HOST}.helper ''`)
+    expect(html).toContain(`credential.https://${HOST}.helper '!agentgit credential'`)
+    for (const sentence of stale) expect(html).not.toContain(sentence)
+  })
+
+  test('and says nothing of it without the setting', () => {
+    const html = renderLanding(HOST, caps(KEYED))
+    expect(html).not.toContain('admit')
+    expect(html).not.toContain('agentgit credential')
+    for (const sentence of stale) expect(html).toContain(sentence)
+  })
+})

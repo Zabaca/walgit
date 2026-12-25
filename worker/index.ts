@@ -291,6 +291,11 @@ export interface Env extends ContainerBindings {
    */
   WALGIT_PROTECTED_BRANCHES?: string
   /**
+   * The key fingerprints a server that asks for a credential lets in to read
+   * (docs/adr/0032). Only forwarded and advertised: the container verifies.
+   */
+  WALGIT_ADMITTED_KEYS?: string
+  /**
    * The admin routes (`src/admin.ts`): create, delete, usage and token
    * revocation for a server holding the admin credential. Off unless set, and
    * then they do not exist. Only forwarded: the routes are the container's.

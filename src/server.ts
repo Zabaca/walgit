@@ -21,6 +21,7 @@ import { BOOT_MARKER } from '../shared/container-snapshot'
 import { parseTokens } from '../shared/credentials'
 import { scopedTokenMaxLifetime, tokenPublicKeysConfigError } from '../shared/scoped-token'
 import { createAdminOps } from './admin'
+import { admittedKeysAsked, admittedKeysProblems } from './admitted-keys'
 import { checkMergeable, createMergeOps } from './merge'
 import { signerListsEnabled } from './signers'
 import { announceConfigFromEnv, announceTokensRevoked } from './announce'
@@ -136,7 +137,12 @@ const isPublic = caps.publicAccess
  * refuses to serve with neither tokens nor `WALGIT_PUBLIC`.
  */
 const privateConfigError = privateReposConfigError(process.env)
-if (privateConfigError) {
+/**
+ * A server that admits keys (docs/adr/0032) never stops over what a key needs:
+ * it says what is missing, lets nobody in by a key, and tokens go on.
+ */
+const keyed = admittedKeysAsked(process.env)
+if (privateConfigError && !keyed) {
   console.error(privateConfigError)
   process.exit(1)
 }
@@ -187,7 +193,7 @@ if (!store) {
  * absence is the switch. Fatal for the same reason the pairing above is: a
  * privacy promise nothing keeps is worse than a container that will not start.
  */
-if (privateSeed && !store) {
+if (privateSeed && !store && !keyed) {
   console.error(
     'walgit: WALGIT_PRIVATE_REPOS is set with no object store configured. A Reader List is ' +
       'read from the Index, and without a store every repository would read as world-readable ' +
@@ -195,6 +201,10 @@ if (privateSeed && !store) {
       'or unset WALGIT_PRIVATE_REPOS.',
   )
   process.exit(1)
+}
+
+for (const problem of admittedKeysProblems(process.env, store !== null && store !== undefined)) {
+  console.error(problem)
 }
 
 /**
@@ -302,7 +312,9 @@ try {
     ensureRepo: ensureCachedRepo,
     syncRepo: (repo) => syncRepo(store, repo),
     runBackend: runGitHttpBackend,
-    capabilities: caps,
+    // Without a store no key is let in, so no document may say one is.
+    capabilities: store ? caps : { ...caps, admittedKeys: false },
+    admittedKeys: process.env.WALGIT_ADMITTED_KEYS,
     compareLimits: compareLimitsFromEnv(process.env),
     // The largest `op=archive` answer and how many are built at once
     // (src/http.ts). Read here and not through `capabilitiesFrom`: they bound

@@ -67,6 +67,7 @@ by layer:
 | `src/limits.ts`                                      | the push-size and repository-total caps, refused in `pre-receive` before anything is uploaded                                                    |
 | `src/signers.ts`                                     | the Signer List a repository holds, resolved in `pre-receive` beside the size caps and re-asked at the publish                                   |
 | `src/private.ts`, `src/ssh-signature.ts`             | the Reader List and the Read Challenge: who may read a Private repository, and the nonce-and-signature that proves it                            |
+| `src/admitted-keys.ts`                               | what the server says at start about the keys it admits (`WALGIT_ADMITTED_KEYS`)                                                                  |
 | `src/usage.ts`                                       | what the log says this service holds, folded out of the indexes                                                                                  |
 | `shared/instructions.ts`                             | the plain-text `GET /` — the whole API surface, rendered from the limits actually enforced                                                       |
 | `src/verify.ts`, `src/cli.ts`                        | the operator CLI: inspect, rebuild, verify, reclaim                                                                                              |
@@ -1194,7 +1195,8 @@ Optional instance configuration (plain env, not secrets): `WALGIT_APPEND_ONLY`,
 `WALGIT_PUBLIC`, `WALGIT_SIGNER_LISTS`, `WALGIT_WEB` (the web view above),
 `WALGIT_MERGE` (host merges, above), `WALGIT_MERGE_REQUESTED_BY` (naming who
 asked in a squash commit, above), `WALGIT_ADMIN` (the admin routes, above),
-`WALGIT_PROTECTED_BRANCHES` ([protected branches](#protected-branches), below):
+`WALGIT_PROTECTED_BRANCHES` ([protected branches](#protected-branches), below),
+`WALGIT_ADMITTED_KEYS` (the keys a private server admits, below):
 each unset means the behaviour is off
 and `GET /` does not claim it. `WALGIT_EVENTS_URL` and `WALGIT_EVENTS_TOKEN` (a
 secret) turn on the ref-event stream below, `WALGIT_WEBHOOK_URL` and
@@ -1306,7 +1308,8 @@ a Reader List on a name anyone may push to protects nothing, because the next
 stranger can rewrite it. It deliberately does not ride the signer-list flag —
 turning on ownership must not acquire read gating as a side effect.
 
-**It also requires `WALGIT_PUBLIC`**, and this one is a transport limit rather
+**On its own it also requires `WALGIT_PUBLIC`** (a private server has
+`WALGIT_ADMITTED_KEYS`, below), and this one is a transport limit rather
 than a policy: the Read Challenge is presented as Basic auth, in the one
 `authorization` header a credentialed deployment's token already occupies, and
 the token gate is answered first. On a deployment that asks for a token, nobody
@@ -1320,6 +1323,33 @@ can open.
 `namesCanBeClaimed` AND `publicAccess`, and it is the one field `/llms.txt` and
 the landing page render every Private sentence from. With it false, no document
 mentions readers, privacy or the credential helper.
+
+### Keys on a private server
+
+`WALGIT_ADMITTED_KEYS` names the keys a server that asks for a credential lets
+in (docs/adr/0032): `SHA256:…` fingerprints, separated by commas or
+whitespace. A request with no token and the signature the credential helper
+sends, made by one of those keys, **reads** (clone, fetch, provenance, browse,
+Proposals) a repository only where its Signer List or Reader List names that
+key. Anywhere else it is 403, in the same words whether the name exists or not.
+It does not push (not offered yet), merge, use the admin routes, the repository
+list, MCP or the event stream. Everyone else gets the usual 401. Once per
+machine, with `@zabaca/agentgit` installed:
+
+```sh
+git config --global --replace-all credential.https://<host>.helper ''
+git config --global --add credential.https://<host>.helper '!agentgit credential'
+```
+
+With the setting, **a token is judged by its own grant and not by the lists**:
+the admin token reads every repository and a one-repository token reads its
+own, also one with a Reader List.
+
+It needs `WALGIT_SIGNER_LISTS`, `WALGIT_PUSH_CERT_SEED`, `WALGIT_PRIVATE_REPOS`
+and the object store. With one missing nobody is let in by a key and the server
+says at start which; an entry that is no fingerprint lets nobody in and is said
+too. Neither stops the server, and tokens go on. On a public server the setting
+changes nothing.
 
 Readers need no account and no token: `@zabaca/agentgit` ships a credential
 helper, configured once per machine with `agentgit setup` — an empty
@@ -1769,6 +1799,8 @@ before an instant.
   signed pushes and per-source rate limits. A scoped token **cannot** open a
   Private repository: it and a Read Challenge signature both travel in the one
   `Authorization` header, and a Private repository answers only the signature.
+  A server with `WALGIT_ADMITTED_KEYS` is the exception: there a token is judged
+  by its grant alone.
 - **One keypair per deployment.** There is no `aud` claim; the key is the
   boundary, so a token for `my-thing` on one walgit does not open `my-thing` on
   another. `nbf` is honoured when present. walgit sets no maximum lifetime;
@@ -1897,7 +1929,8 @@ one place (the sections above say why). Secrets belong in the instance's
 **Leave unset:** `WALGIT_PUBLIC` (a host with tenants is token-gated),
 `WALGIT_APPEND_ONLY` (a host cleans up branches), and the Signer List, Reader
 List and Proposal settings. Private reads (`WALGIT_PRIVATE_REPOS`) need a
-public host and so cannot coexist with a gated one; scoped tokens are how a
+public host, or on a gated one `WALGIT_ADMITTED_KEYS`
+([keys on a private server](#keys-on-a-private-server)); scoped tokens are how a
 gated host keeps tenants apart. Retention (`WALGIT_RETENTION_HOURS`,
 `WALGIT_CLAIMED_RETENTION_HOURS`) is for a host whose repositories are meant
 to expire.

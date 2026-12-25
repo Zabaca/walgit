@@ -24,8 +24,9 @@ import {
   type Comparison,
   type TreeEntry,
 } from '../shared/browse'
+import { parseAdmittedKeys } from '../shared/admitted-keys'
 import { capabilitiesFrom, type Capabilities } from '../shared/capabilities'
-import { authorizedBy, presentedSignature } from '../shared/credentials'
+import { authorizedBy, presentedKeyName, presentedSignature } from '../shared/credentials'
 import {
   scopeRefusal,
   scopeTargetOf,
@@ -230,6 +231,13 @@ export type HttpHandlerDeps = {
    * a gate is the failure this shape makes unrepresentable.
    */
   privateReads?: PrivateReads
+  /**
+   * `WALGIT_ADMITTED_KEYS`, verbatim (docs/adr/0032). Blank, absent, or set on
+   * a public server, it changes nothing. Set otherwise, a token is judged by
+   * its own grant and never by a repository's lists, and a key is let in where
+   * `capabilities.admittedKeys` is on and `privateReads` is wired.
+   */
+  admittedKeys?: string
   /**
    * The clock the per-source window is measured on, injectable so a test can
    * stand still inside one or step over its edge (`src/rate-limit.ts`).
@@ -650,6 +658,65 @@ export function createHttpHandler(deps: HttpHandlerDeps): (req: Request) => Prom
 function createRouter(deps: HttpHandlerDeps): (req: Request) => Promise<Response> {
   const priv = deps.privateReads
 
+  /** The server asks for a credential and was given keys to admit (docs/adr/0032). */
+  const keyed = !deps.public && (deps.admittedKeys ?? '').trim() !== ''
+  /** The keys let in: none unless everything a key's read rests on is there. */
+  const admitted: ReadonlySet<string> =
+    keyed && priv && deps.capabilities?.admittedKeys
+      ? parseAdmittedKeys(deps.admittedKeys).keys
+      : new Set()
+
+  /**
+   * The admitted key this request PROVED, or `null`.
+   *
+   * The name in the header is looked up first, so a stranger cannot make the
+   * server run the verifier. After that only the key the verifier names counts.
+   */
+  function admittedKeyOf(request: Request): string | null {
+    const authorization = request.headers.get('authorization')
+    const named = presentedKeyName(authorization ?? '')
+    if (!priv || named === null || !admitted.has(named)) return null
+    const proved = provedFingerprint(priv, authorization)
+    return proved !== null && admitted.has(proved) ? proved : null
+  }
+
+  /**
+   * May this admitted key make this request? `null` when it may: a read of one
+   * repository whose Signer List or Reader List names it. Everything else is a
+   * 403, and a repository it may not read is refused in one set of words, so
+   * the answer does not tell which names there are.
+   */
+  async function refuseKey(
+    key: string,
+    request: Request,
+    url: URL,
+  ): Promise<Response | null> {
+    const refused = (message: string) => reject(403, 'unauthorized', `walgit: ${message}\n`)
+    const target = scopeTargetOf(request.method, url.pathname, url.search)
+    if (target.kind !== 'repo') {
+      return refused('a key reads a repository that names it, and is not accepted here')
+    }
+    if (target.write) {
+      return refused(
+        url.pathname === MERGE_PATH
+          ? 'a key only reads; merge with a token'
+          : 'pushing with a key is not offered yet; push with a token',
+      )
+    }
+    let claim: Claim | undefined
+    try {
+      // `.git` is added so that exactly one is taken off again: `target.repo`
+      // is already the id the routes below serve, and stripping it a second
+      // time would judge one repository and serve another.
+      const { repoId } = resolveRepo(deps.reposDir, `${target.repo}.git`)
+      claim = await priv!.readClaim(repoId)
+    } catch {
+      claim = LOCKED
+    }
+    if (claim?.signers.includes(key) || claim?.readers?.includes(key)) return null
+    return refused('this key may not read that repository; no list there names it')
+  }
+
   /**
    * What one source may spend in a window, or `null` on the deployments that
    * bound nothing — which is every deployment until an operator sets a limit.
@@ -711,7 +778,9 @@ function createRouter(deps: HttpHandlerDeps): (req: Request) => Promise<Response
     url: URL,
     claim: Claim | undefined,
   ): Promise<Response | null> {
-    if (!priv) return null
+    // On a server that admits keys the lists were asked about a key at the
+    // front gate, and a token is judged by its own grant (docs/adr/0032).
+    if (!priv || keyed) return null
     if (!claim?.readers) return null
     const presented = provedFingerprint(priv, request.headers.get('authorization'))
     if (readAllowed({ enabled: true, claim, presented })) return null
@@ -1651,7 +1720,13 @@ function createRouter(deps: HttpHandlerDeps): (req: Request) => Promise<Response
         }
       }
     } else if (!deps.public && !authorizedBy(request.headers.get('authorization'), deps.tokens)) {
-      return UNAUTHORIZED()
+      // No token. An admitted key is the other way in, and it reaches only
+      // what `refuseKey` lets through. Everyone else gets the 401 that makes
+      // git ask its credential helper.
+      const key = admittedKeyOf(request)
+      if (key === null) return UNAUTHORIZED()
+      const refused = await refuseKey(key, request, url)
+      if (refused) return refused
     }
 
     // Push provenance, read back (docs/adr/0011). Placed HERE — below the
@@ -1678,7 +1753,12 @@ function createRouter(deps: HttpHandlerDeps): (req: Request) => Promise<Response
       let read: ProvenanceRead
       try {
         read = await deps.readProvenance(repoId)
-      } catch {
+      } catch (err) {
+        // With no list to refuse with, a read that failed is said to have
+        // failed rather than answered as a repository nobody signed.
+        if (keyed && priv) {
+          return reject(503, 'unavailable', fault('the repository could not be read', err))
+        }
         read = { provenance: {}, claim: LOCKED }
       }
       const { provenance, claim } = read

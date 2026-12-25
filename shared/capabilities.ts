@@ -34,6 +34,7 @@
  * arguments beside these facts rather than folded into them.
  */
 
+import { parseAdmittedKeys } from './admitted-keys'
 import type { ContainerEnvName } from './container-env'
 import { flagEnabled, positiveNumber, seedValue } from './policy'
 import { signedPushEnabled } from './provenance'
@@ -65,6 +66,7 @@ type CapabilityVar = Extract<
   | 'WALGIT_PUSH_CERT_SEED'
   | 'WALGIT_SIGNER_LISTS'
   | 'WALGIT_PRIVATE_REPOS'
+  | 'WALGIT_ADMITTED_KEYS'
   | 'WALGIT_PROPOSALS'
   | 'WALGIT_MERGE'
   | 'WALGIT_ADMIN'
@@ -173,6 +175,15 @@ export type Capabilities = {
    * the `Credentialed` term already says: one credential reads every name.
    */
   namesCanBePrivate: boolean
+  /**
+   * A server that asks for a credential also lets in the keys it names, each to
+   * read the repositories whose list names it (docs/adr/0032).
+   *
+   * `WALGIT_ADMITTED_KEYS` with at least one fingerprint, everything a claimed
+   * name needs, and the Private seed the Read Challenge is made from. Never
+   * with `publicAccess`: a public server's keys are `namesCanBePrivate`'s.
+   */
+  admittedKeys: boolean
   /**
    * A claimed name takes a signed push to `refs/walgit/proposals/<target>/<id>`
    * from whoever may READ it, while every other ref stays under the Signer List
@@ -342,6 +353,11 @@ export function capabilitiesFrom(
       signedPushes &&
       publicAccess &&
       seedValue(env.WALGIT_PRIVATE_REPOS) !== null,
+    admittedKeys:
+      !publicAccess &&
+      namesCanBeClaimed &&
+      seedValue(env.WALGIT_PRIVATE_REPOS) !== null &&
+      parseAdmittedKeys(env.WALGIT_ADMITTED_KEYS).keys.size > 0,
     proposals: namesCanRefuse && signedPushes && flagEnabled(env.WALGIT_PROPOSALS),
     web: flagEnabled(env.WALGIT_WEB),
     scopedTokens: seedValue(env.WALGIT_TOKEN_PUBLIC_KEYS) !== null,

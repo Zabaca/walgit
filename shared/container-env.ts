@@ -106,6 +106,9 @@ export const CONTAINER_ENV = [
   // container because the Reader List is read in `pre-receive` and every read
   // will be verified here, where a subprocess exists.
   'WALGIT_PRIVATE_REPOS',
+  // The keys a server that asks for a credential lets in (docs/adr/0032). The
+  // signature is verified in the container, where a subprocess exists.
+  'WALGIT_ADMITTED_KEYS',
   // Proposals (docs/adr/0018). A plain flag rather than a seed: it carries no
   // nonce and mints nothing — it only widens what `pre-receive` accepts on a
   // claimed name, and the hook that widens runs in the container.
