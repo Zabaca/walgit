@@ -49,7 +49,8 @@ bunx @zabaca/zbc add walgit --no-prompt
 ```
 
 walgit is now in `packages/walgit`, and zbc's code for Cloudflare in
-`packages/infra/modules`. `add` lists six secrets; step 3 fills them in.
+`packages/infra/modules`. `add` lists no secret and writes none: you write them
+yourself in steps 3 and 5.
 Run every later command from `acme-git`, unless a step says otherwise.
 
 ## 2. Make a key to encrypt your secrets
@@ -73,6 +74,16 @@ creation_rules:
 ```
 
 ## 3. Write the first two secrets
+
+walgit needs six secrets, all kept in
+`packages/infra/environments/production/secrets.yaml`. Two are written now:
+
+- `CLOUDFLARE_API_TOKEN` lets zbc create resources and deploy in your account.
+- `WALGIT_HTTP_TOKENS` is the password your git server asks for, to read or push
+  any repository.
+
+The other four let the server reach the bucket that keeps your pushes. You write
+them in step 5, once the bucket exists.
 
 [Create a Cloudflare API token](https://dash.cloudflare.com/profile/api-tokens)
 (Create Token, then Create Custom Token) with these three permissions on your
@@ -173,7 +184,9 @@ Open the secrets file again:
 sops packages/infra/environments/production/secrets.yaml
 ```
 
-Add four lines below the two you have:
+Add four lines below the two you have. They are the store's address, the
+bucket's name (the one you chose in step 4), and the two halves of the key you
+just made:
 
 ```yaml
 WALGIT_S3_ENDPOINT: https://your-account-id.r2.cloudflarestorage.com
