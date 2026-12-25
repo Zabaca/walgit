@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "agentgit": {
+      "type": "http",
+      "url": "https://agentgit.co/_walgit/mcp"
+    }
+  }
+}
