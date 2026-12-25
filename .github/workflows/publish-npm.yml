@@ -77,7 +77,8 @@ jobs:
 
   publish:
     needs: pack
-    if: needs.pack.outputs.published == 'no'
+    # Main only, so nothing is published from another branch.
+    if: github.ref == 'refs/heads/main' && needs.pack.outputs.published == 'no'
     # GitHub-hosted, always: npm refuses trusted publishing from anything else.
     runs-on: ubuntu-latest
     permissions:
