@@ -13,10 +13,12 @@ which must be on the paid Workers plan.
 
 The steps use [zbc](https://github.com/Zabaca/zbc), a command line tool that
 creates the Cloudflare resources from two small files. You need not know it
-beforehand. They were written for zbc 0.37.2.
+beforehand. They were written for zbc 0.38.0.
 
-`zbc add walgit` copies the walgit that ships inside zbc, which can be behind
-this repository.
+`zbc add walgit` fetches the newest version of
+[walgit's repository](https://github.com/Zabaca/walgit) (its highest `v` tag)
+into `packages/walgit` and notes which one it took. `zbc update walgit` brings a
+newer one in later, as a merge that keeps your own edits.
 
 ## What you need first
 
@@ -39,8 +41,10 @@ Start in an empty folder. The folder's name becomes the project's name.
 ```bash
 mkdir acme-git && cd acme-git
 git init
-bunx @zabaca/zbc@0.37.2 init
+bunx @zabaca/zbc@0.38.0 init
 bun install
+git add -A
+git commit -m "zbc"    # add refuses while changes are not committed
 bunx @zabaca/zbc add walgit --no-prompt
 ```
 
@@ -308,10 +312,10 @@ repositories: see
 **If your deployment still runs the older `WalgitContainer`** (`wrangler
 containers list` shows `walgit-walgitcontainer` and no application for
 `WalgitDurableContainer`), stay on the copy you have. Do not deploy this version
-or zbc's over it: the in-between release that moves a deployment across is in
-neither, and routing to a container application before it exists fails every git
-request.
+over it: the in-between release that moves a deployment across is not in it, and
+routing to a container application before it exists fails every git request.
 
-**If you copied walgit with zbc before**, zbc 0.37.2 cannot update that copy:
-`zbc add walgit` leaves an existing `packages/walgit` alone and there is no
-`zbc update walgit`. It is your own code; keep it.
+**If you copied walgit with zbc before**, with zbc 0.37.2 or older, that copy
+has no note of where it came from, so `zbc update walgit` changes nothing in it.
+It prints the steps that turn it into one that can be updated, and your own
+edits stay.

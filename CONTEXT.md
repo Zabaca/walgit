@@ -36,7 +36,6 @@ Force the Cache's refs to match the Index. Always one-directional — whatever t
 
 **Materialize** (walgit sense):
 Rebuild a Cache from the Write-Ahead Log: download every WAL Entry above the Compaction Frontier, place its pack, then Reconcile. The container sleeps when idle and its disk is wiped on restart unless a Snapshot is restored, so this is the normal path on ordinary first access after an idle pause, not disaster recovery.
-_Disambiguate_: the zbc repository's warehouse uses the same word for a `dlt` extract plus `dbt run`. The two are unrelated; a bare "materialize" is ambiguous across that repo.
 
 **Compaction**:
 Repack a repository into a single WAL Entry that supersedes everything at or below the sequence number it started from, so a cold Materialize replays one entry however many pushes the repository has taken. A repack, never a rewrite: the history it encodes is identical, object for object, and refs are never touched.

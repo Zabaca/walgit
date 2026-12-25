@@ -10,7 +10,7 @@ deleted at any time and rebuilt from the log. See
 ## Get it
 
 ```bash
-bunx @zabaca/zbc add walgit      # copy walgit into your project, at packages/walgit
+bunx @zabaca/zbc add walgit      # fetch walgit from this repository into packages/walgit
 ```
 
 Follow [docs/install.md](docs/install.md), which starts from an empty folder.
