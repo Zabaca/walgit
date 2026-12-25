@@ -1,8 +1,8 @@
 # walgit
 
-A git host where object storage holds the write-ahead log and is the source of truth, and the bare repo on local disk is a disposable cache (ADR-0007 in the zbc repository, `docs/adr/`). Every term below is a consequence of that sentence, and each names a file under `src/`. It serves git smart-HTTP — the only transport — from a Cloudflare Container behind a thin Worker (ADR-0008 there too).
+A git host where object storage holds the write-ahead log and is the source of truth, and the bare repo on local disk is a disposable cache (ADR-0007, `docs/adr/`). Every term below is a consequence of that sentence, and each names a file under `src/`. It serves git smart-HTTP — the only transport — from a Cloudflare Container behind a thin Worker (ADR-0008).
 
-One context of several in the zbc repository — see its root `CONTEXT-MAP.md`. This glossary travels with the package, so a consumer who runs `zbc add walgit` gets the vocabulary along with the code.
+This is walgit's glossary; its client has its own in `agentgit/CONTEXT.md`. This glossary travels with the package, so a consumer who runs `zbc add walgit` gets the vocabulary along with the code.
 
 **walgit is the mechanism, not a product.** A deployment of it may be a product — agentgit is one — but the rule in both directions is: _walgit may gain capabilities, never opinions_. Anything specific to one deployment must be expressible as instance configuration, or it does not belong in this package. Every capability here defaults to off.
 

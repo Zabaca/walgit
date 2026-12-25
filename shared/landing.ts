@@ -233,7 +233,7 @@ function eventsSection(host: string, caps: Capabilities): string {
  * moved in the file you are editing right now* is a decision the agent can
  * act on, and it is the one thing on this page a cron job could not replicate.
  *
- * Every sentence here is a behaviour of `packages/agentgit/src/watch.ts`, and
+ * Every sentence here is a behaviour of `agentgit/src/watch.ts`, and
  * the transcript is a line it prints. `git stash create` is why uncommitted
  * work counts — `merge-tree` compares commits, so an agent mid-task would be
  * invisible to it without the throwaway commit. The notice fires on CHANGE
@@ -583,7 +583,7 @@ function ownershipSection(caps: Capabilities): string {
  * The target is `SIGNERS_TARGET` in `src/proposals.ts` (ADR-0018, amended by
  * #160): `walgit/signers` in the slot a branch name takes. `landing.test.ts`
  * pins the spelling against that constant, and the success line is the one
- * `runAccept` in `packages/agentgit/src/accept.ts` prints for this path.
+ * `runAccept` in `agentgit/src/accept.ts` prints for this path.
  *
  * The grant illustration is the DIFF, not the commands: those are the six the
  * claim recipe needs and every shorter form is one that fails. The Proposal

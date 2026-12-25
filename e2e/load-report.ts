@@ -139,7 +139,8 @@ export type Parsed<T> = { ok: true; value: T } | { ok: false; error: string }
 
 /**
  * What one source may spend against agentgit production in an hour
- * (`packages/infra/environments/production/walgit-public.ts`).
+ * (`packages/infra/environments/production/walgit-public.ts` in the zbc
+ * repository).
  *
  * The run refuses to plan past a fraction of it. Not politeness: a run that
  * spends the budget measures `src/rate-limit.ts` rather than the service, and

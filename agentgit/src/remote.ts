@@ -8,7 +8,7 @@
  * testable without a git repository, a network or a subprocess.
  *
  * Nothing in this file imports from walgit. The wire it speaks is frozen
- * (docs/adr/0009 in Zabaca/zbc), and a client that depended on the server's
+ * (docs/adr/0009), and a client that depended on the server's
  * source would be a client nobody outside this repository could build.
  */
 

@@ -2,7 +2,7 @@
 
 # @zabaca/agentgit
 
-Watch a [walgit](https://github.com/Zabaca/zbc) repository and keep a clone current.
+Watch a [walgit](https://github.com/Zabaca/walgit) repository and keep a clone current.
 
 ```sh
 bunx @zabaca/agentgit watch      # npx works too — no dependencies

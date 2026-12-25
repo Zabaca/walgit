@@ -2,8 +2,10 @@
 /**
  * Render agentgit's link-preview card, once.
  *
- * The card is a committed asset (`packages/cli/templates/apps/walgit/assets/
- * agentgit-og.png`), not something the Worker draws per request: a crawler
+ * Needs `playwright`, which is not a dependency of this repository: install it
+ * yourself before running this.
+ *
+ * The card is a committed asset (`assets/agentgit-og.png`), not something the Worker draws per request: a crawler
  * fetching a picture must not wake the container any more than a reader
  * fetching the page does. So this script is a one-off — run it when the mark
  * or the wording changes, commit the PNG it writes, and the Worker serves
@@ -26,10 +28,10 @@ import { chromium } from 'playwright'
 import {
   OG_IMAGE_HEIGHT,
   OG_IMAGE_WIDTH,
-} from '../packages/cli/templates/apps/walgit/shared/og-image'
+} from '../shared/og-image'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const assets = join(here, '..', 'packages', 'cli', 'templates', 'apps', 'walgit', 'assets')
+const assets = join(here, '..', 'assets')
 const out = join(assets, 'agentgit-og.png')
 
 const mark = readFileSync(join(assets, 'agentgit-mark.svg'), 'utf8')

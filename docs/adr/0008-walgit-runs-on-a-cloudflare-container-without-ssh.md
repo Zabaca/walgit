@@ -1,6 +1,6 @@
 # walgit runs on a Cloudflare Container, and drops SSH
 
-**Status:** accepted (2026-08-28). Supersedes [ADR-0006](./0006-fly-returns-as-a-deploy-module.md) **for walgit only** — the `fly` module itself stands, for the next payload that needs raw inbound TCP. Amends the transport consequences of [ADR-0007](./0007-walgit-object-storage-holds-the-log.md); its core sentence is untouched.
+**Status:** accepted (2026-08-28). Supersedes [ADR-0006](https://github.com/Zabaca/zbc/blob/main/docs/adr/0006-fly-returns-as-a-deploy-module.md) **for walgit only** — the `fly` module itself stands, for the next payload that needs raw inbound TCP. Amends the transport consequences of [ADR-0007](./0007-walgit-object-storage-holds-the-log.md); its core sentence is untouched.
 
 walgit serves **git smart-HTTP from a Cloudflare Container behind a thin Worker**, and the SSH transport is deleted rather than kept on a second host.
 

@@ -28,7 +28,7 @@ const SKILL = path.join(import.meta.dir, '..', 'plugin', 'skills', 'agentgit', '
 
 /**
  * agentgit.co's capabilities, as `packages/infra/environments/production/
- * walgit-public.ts` sets them: public, append-only, an event stream, signed
+ * walgit-public.ts` in the zbc repository sets them: public, append-only, an event stream, signed
  * pushes, Signer Lists, Private names and Proposals.
  */
 const AGENTGIT_CO: CapabilityEnv = {

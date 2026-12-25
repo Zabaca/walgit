@@ -63,7 +63,7 @@ alone.
 
 It therefore needs a helper to run at all. It finds one in
 `$AGENTGIT_CREDENTIAL_HELPER` (a command, e.g. `npx agentgit credential`), in a
-sibling `packages/agentgit` checkout, or as `agentgit` on `PATH` — and where
+`agentgit/` checkout, or as `agentgit` on `PATH` — and where
 there is none it SKIPS, which the runner prints and exits 2 for, like any other
 narrowing.
 
@@ -231,8 +231,8 @@ mode it asserts a DEPLOYMENT's configuration; the mechanism — the grant, the
 revocation, the file removed again — is scenario 10 of the suite, and this must
 not become a second copy of it.
 
-Where no `@zabaca/agentgit` is resolvable (`$AGENTGIT_CLIENT`, the sibling
-package in the zbc monorepo, or `agentgit` on PATH), the credential checks fall
+Where no `@zabaca/agentgit` is resolvable (`$AGENTGIT_CLIENT`, the client
+in `agentgit/`, or `agentgit` on PATH), the credential checks fall
 back to the by-hand exchange the 401 itself prints and say so in their output:
 weaker about the client, identical about the deployment. The `agentgit watch`
 check needs the Worker's Durable Object and reports NOT CHECKED under `--local`.

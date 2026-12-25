@@ -5,7 +5,7 @@
 A git host where **object storage holds the write-ahead log and is the source of
 truth, and the bare repo on local disk is a disposable cache** that can be
 deleted at any time and rebuilt from the log. See
-`docs/adr/0007-walgit-object-storage-holds-the-log.md` in the zbc repository.
+`docs/adr/0007-walgit-object-storage-holds-the-log.md`.
 
 ## What works today
 
@@ -22,7 +22,7 @@ by layer:
   both halves may import it.** It is the only directory in both TypeScript
   programs (`tsconfig.json` and `tsconfig.worker.json`), which is what makes that
   rule something the build fails on rather than a comment. See
-  `docs/adr/0010-walgit-shared-kernel.md` in the zbc repository.
+  `docs/adr/0010-walgit-shared-kernel.md`.
 
 |                                                      |                                                                                                                                                  |
 | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -583,7 +583,7 @@ git clone https://walgit:$WALGIT_TOKEN@<worker-host>/myrepo.git
 
 There is no SSH. It was removed when walgit moved onto a Cloudflare Container:
 SSH needs raw inbound TCP, which is what put the app on a Fly machine with a
-dedicated IPv4 in the first place ([ADR-0006](../../../../../docs/adr/0006-fly-returns-as-a-deploy-module.md)),
+dedicated IPv4 in the first place ([ADR-0006](https://github.com/Zabaca/zbc/blob/main/docs/adr/0006-fly-returns-as-a-deploy-module.md)),
 and no Cloudflare product delivers it. Every client that could hold a key can
 hold a token.
 
@@ -646,8 +646,8 @@ twice (the gated provenance read, then `REFS_PATH`). Refs are authoritative in
 the Index, the Index is reachable only with the container's object-store
 credentials, and the gate is the container's — an edge answer would need a
 second verifier and a second reader, which is what
-[ADR-0026](../../../../../docs/adr/0026-a-name-can-refuse-a-stranger-reading.md)
-and [ADR-0007](../../../../../docs/adr/0007-walgit-object-storage-holds-the-log.md)
+[ADR-0026](docs/adr/0026-a-name-can-refuse-a-stranger-reading.md)
+and [ADR-0007](docs/adr/0007-walgit-object-storage-holds-the-log.md)
 each refuse. The protocol itself, `agentgit_watch` and the manual are answered
 at the edge and touch it not at all.
 
@@ -691,7 +691,7 @@ credentialed deployment a request with no credential is `401` with
 is `public, max-age=60` only where reads take no credential, `private, no-store`
 otherwise, and `no-store` on every 401. A per-repository Reader List is *not*
 this route's gate — read gating requires `WALGIT_PUBLIC`
-([ADR-0026](../../../../../docs/adr/0026-a-name-can-refuse-a-stranger-reading.md)),
+([ADR-0026](docs/adr/0026-a-name-can-refuse-a-stranger-reading.md)),
 so on a public deployment a Private name is listed and marked Private while its
 contents stay refused where they always were.
 
@@ -706,7 +706,7 @@ and renders what comes back (`shared/browse.ts`). One round trip per page:
 
 The container answers it **beside the Provenance Read and gated identically**:
 the deployment credential, then the Read Challenge on a Private name
-([ADR-0026](../../../../../docs/adr/0026-a-name-can-refuse-a-stranger-reading.md)),
+([ADR-0026](docs/adr/0026-a-name-can-refuse-a-stranger-reading.md)),
 so a browse gate is never a second authorization model. The Private gate is
 asked *before* the Index, or the 404 a missing name produces would be an oracle
 for which Private names a deployment holds; an Index that cannot be read is
@@ -949,7 +949,7 @@ optional, or a full oid) and is peeled to its commit, which the answer names in
 
 ### Merging a branch on the host
 
-With **`WALGIT_MERGE=1`** (off by default; [ADR-0022](../../../../../docs/adr/0022-a-host-merge-is-a-push-the-host-makes-where-a-deployment-opts-in.md)),
+With **`WALGIT_MERGE=1`** (off by default; [ADR-0022](docs/adr/0022-a-host-merge-is-a-push-the-host-makes-where-a-deployment-opts-in.md)),
 a client with no checkout can ship what it just reviewed with a compare:
 
 ```sh
@@ -1262,7 +1262,7 @@ reads. So `GET /` and `/llms.txt` cannot claim public access the front door does
 not grant, or the reverse.
 
 `WALGIT_SIGNER_LISTS=1` lets a repository name the keys allowed to push to it
-(docs/adr/0012 in the zbc repository): a commit on `refs/walgit/signers` whose
+(docs/adr/0012): a commit on `refs/walgit/signers` whose
 tree holds a `signers` file, one `SHA256:…` fingerprint per line. While a
 repository has one, a push not signed by a listed key is **refused** — and the
 list that judges a push is the one that stood before it, so a push moving the
@@ -1283,7 +1283,7 @@ list pushed while it was off is not enforced until its ref is pushed again.
 There is no recovery path for a lost key, and none is planned. List two keys.
 
 `WALGIT_PRIVATE_REPOS` lets a claimed repository refuse a stranger **reading**
-it (docs/adr/0026 in the zbc repository). It is a seed rather than a flag — the
+it (docs/adr/0026). It is a seed rather than a flag — the
 Read Challenge's nonce is an HMAC of it — so any non-blank value turns it on,
 the way `WALGIT_PUSH_CERT_SEED` does. A repository whose `refs/walgit/signers`
 tree also holds a `readers` file is **Private**: every clone, fetch, provenance
@@ -1364,7 +1364,7 @@ first thing walgit ever says to most of them.
 
 `WALGIT_PROTECTED_BRANCHES` names branches that only some credentials may
 create, move, force or delete
-([ADR-0031](../../../../../docs/adr/0031-some-branches-only-some-keys-may-move.md)).
+([ADR-0031](docs/adr/0031-some-branches-only-some-keys-may-move.md)).
 It is **off by default**, and unset nothing changes.
 
 ```sh
@@ -1509,7 +1509,7 @@ that a bug in the hook is the likelier explanation.
 --signed=yes`. A push certificate is a claim about _who moved this ref_, signed
 by the pusher and carrying a nonce this server issued — and it is a
 `receive-pack` capability, not a transport feature, so it works over smart-HTTP
-with no SSH anywhere ([ADR-0011](../../../../../docs/adr/0011-walgit-records-who-pushed-and-refuses-nothing.md)).
+with no SSH anywhere ([ADR-0011](docs/adr/0011-walgit-records-who-pushed-and-refuses-nothing.md)).
 
 git advertises the capability if and only if the receiving repository has
 `receive.certNonceSeed` set, which `ensureBareRepo` writes from that variable on
@@ -1538,9 +1538,9 @@ not five hours.
 An unsigned push is unaffected either way — `--signed=if-asked` is therefore safe
 to pass unconditionally, to this host or any other. What walgit does with a
 certificate it can verify is
-[ADR-0011](../../../../../docs/adr/0011-walgit-records-who-pushed-and-refuses-nothing.md)
+[ADR-0011](docs/adr/0011-walgit-records-who-pushed-and-refuses-nothing.md)
 (record the Signer, refuse nothing) and
-[ADR-0012](../../../../../docs/adr/0012-a-name-can-refuse-a-stranger.md) (a
+[ADR-0012](docs/adr/0012-a-name-can-refuse-a-stranger.md) (a
 repository holding a Signer List refuses a push it cannot attribute to a listed
 key).
 
@@ -1713,7 +1713,7 @@ below.
 
 ### Scoped tokens
 
-A scoped token ([ADR-0021](../../../../../docs/adr/0021-a-scoped-token-opens-one-repository.md))
+A scoped token ([ADR-0021](docs/adr/0021-a-scoped-token-opens-one-repository.md))
 grants `read` or `write` on **exactly one repository**, for a short time. It is
 a compact JWT signed with Ed25519 (`alg: EdDSA` — every other `alg`, `none`
 included, is refused) by an **issuer** that holds the private key. walgit holds

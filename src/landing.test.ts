@@ -392,7 +392,7 @@ describe('the client chapter', () => {
 /**
  * The collision section, which is what the socket is for.
  *
- * Every sentence in it is a behaviour of `packages/agentgit/src/watch.ts`, and
+ * Every sentence in it is a behaviour of `agentgit/src/watch.ts`, and
  * the transcript is lines it prints — so the assertions are against the
  * client's actual strings, not the page's own. Gated on `events` like the
  * section above it: no socket, no event, no collision to report.

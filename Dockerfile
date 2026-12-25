@@ -10,8 +10,8 @@
 #
 # The repos directory is ORDINARY CONTAINER FILESYSTEM on purpose — no volume,
 # no mount. The bare repo on disk is a disposable cache rebuildable from the
-# write-ahead log in object storage (see the walgit ADR, docs/adr/0007 in the
-# zbc repository). Cloudflare wipes that disk completely on every restart,
+# write-ahead log in object storage (see the walgit ADR, docs/adr/0007).
+# Cloudflare wipes that disk completely on every restart,
 # which is not a hazard here but the assumption the design was written against.
 FROM oven/bun:1.3-alpine
 
@@ -36,8 +36,8 @@ WORKDIR /app
 COPY package.json ./
 RUN bun install --production --no-save
 # BOTH directories, and the second one is not optional: `src/` imports
-# `../shared/` (the runtime-neutral kernel, docs/adr/0010 in the zbc
-# repository), so an image with only `src/` builds cleanly and then dies on its
+# `../shared/` (the runtime-neutral kernel, docs/adr/0010),
+# so an image with only `src/` builds cleanly and then dies on its
 # first import. Cloudflare reports that as "Failed to start container: internal
 # error connecting to the port" — the process never binds :8080 — so the cause
 # is named here rather than left to be rediscovered from that message.

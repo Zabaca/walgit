@@ -6,7 +6,7 @@
   // running the built binary under node rather than under bun.
   //
   // @types/node is deliberately absent. Installing it here hoists it into the
-  // workspace and changes how `packages/cli/templates/apps/walgit` resolves
+  // workspace and changes how walgit, at the top of this repository, resolves
   // node's own modules, which broke that package's typecheck.
   "compilerOptions": {
     "target": "ES2022",

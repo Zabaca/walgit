@@ -17,7 +17,7 @@ multi-replica reads, protobuf WAL index.
 
 ## Why it earns a template
 
-Per [`CONTEXT.md`](../../CONTEXT.md)'s app-template bar: AI software companies
+Per [`CONTEXT.md`](https://github.com/Zabaca/zbc/blob/main/CONTEXT.md)'s app-template bar: AI software companies
 run many parallel agent sessions, each with a working repo, and today that repo
 is pinned to whichever node holds the disk — so a node dying loses session state,
 idling still pays for a warm disk, and resuming elsewhere means moving the
@@ -44,12 +44,12 @@ is persisted**, which is the entire value proposition.
 
 ## Decisions, and what settled them
 
-Measurements: [`docs/research/walgit-m0-spike/`](../research/walgit-m0-spike/).
+Measurements: [`docs/research/walgit-m0-spike/`](https://github.com/Zabaca/zbc/tree/main/docs/research/walgit-m0-spike).
 
 - **Conditional-PUT CAS on object storage, not a Durable Object.** The original
   design offered both, and a DO looked better — single-writer by construction,
   no retries. SSH removes the option: it forces compute off Cloudflare
-  ([ADR-0006](./0006-fly-returns-as-a-deploy-module.md)), and there are no DOs
+  ([ADR-0006](https://github.com/Zabaca/zbc/blob/main/docs/adr/0006-fly-returns-as-a-deploy-module.md)), and there are no DOs
   elsewhere. CAS was then verified on R2: 16 concurrent writers against one
   ETag produced exactly one 200 and fifteen clean 412s, with no torn writes.
 - **R2 stays the store even though compute is on Fly.** Zero egress makes the

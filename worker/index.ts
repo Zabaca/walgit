@@ -92,7 +92,7 @@ import { revocationOf, revokedMessage, TokenRevocationReader } from '../shared/t
 import { BROADCAST_PATH, EVENTS_OBJECT_NAME, WalgitEvents } from './events-do'
 import { handleMcp } from './mcp'
 // The card's picture, as bytes in the bundle (wrangler.jsonc's `Data` rule).
-// Rendered once by `scripts/render-og-image.ts` in the zbc repository and
+// Rendered once by `scripts/render-og-image.ts` and
 // committed — never drawn per request.
 import OG_IMAGE_BYTES from '../assets/agentgit-og.png'
 

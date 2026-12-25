@@ -7,8 +7,8 @@
  * scenario nobody can tell was weakened, and several of these could be
  * weakened into tautologies without changing a single assertion.
  *
- * See docs/adr/0007-walgit-object-storage-holds-the-log.md in the zbc
- * repository for why the first seven are the ones that matter; scenario 8 is
+ * See docs/adr/0007-walgit-object-storage-holds-the-log.md
+ * for why the first seven are the ones that matter; scenario 8 is
  * the ref-event stream of docs/adr/0009, and scenario 9 the push provenance of
  * docs/adr/0011.
  */

@@ -21,7 +21,7 @@
 import type { Authorization } from './credential'
 import type { Emit } from './watch'
 
-/** The event name, which is documented output (packages/agentgit/README.md). */
+/** The event name, which is documented output (agentgit/README.md). */
 const CREDENTIAL_PROBLEM = 'credential-problem'
 
 /**
