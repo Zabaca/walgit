@@ -108,7 +108,9 @@ describe('parseKeyList', () => {
   ]
 
   for (const [name, text, signers] of cases) {
-    test(`reads ${name}`, () => expect(reads(text)).toEqual(signers))
+    test(`reads ${name}`, () => {
+      expect(reads(text)).toEqual(signers)
+    })
   }
 
   const empty: [name: string, text: string][] = [
