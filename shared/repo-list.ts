@@ -371,7 +371,7 @@ function foldIndex(name: string, index: WalIndex): RepoRow {
  * counting one would make a quiet repository look busy on the day it was
  * compacted — and, where a retention window is set, would silently extend its
  * life on the page that states it (`shared/browse.ts` renders the same fact as
- * "expires in N hours", and the sweeper measures the same one).
+ * "expires in N hours" or days, and the sweeper measures the same one).
  *
  * Exported because the browse reads it too, and two folds of one field are how
  * a page and a sweeper come to disagree about when a repository dies.

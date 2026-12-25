@@ -463,8 +463,8 @@ export async function browseResponse(
  * hours since the last push — so a page cannot promise a repository a lifetime
  * the sweeper does not honour. Rounded UP, because "expires in 0 hours" on a
  * repository that has 50 minutes left reads as gone. Two days or more is said in
- * days, because "expires in 719 hours" is a sum left to the reader; that rounds up
- * too, so it can name up to a day more than is left.
+ * days, because "expires in 719 hours" is a sum left to the reader; that rounds
+ * DOWN, so nobody plans a push for a day the repository does not have.
  */
 export function expiresIn(
   lastPush: string | null,
@@ -478,7 +478,7 @@ export function expiresIn(
   const hours = (claimed ? caps.claimedRetentionHours : null) ?? caps.retentionHours
   const left = Math.ceil((at + hours * 3_600_000 - now) / 3_600_000)
   if (left <= 0) return 'expires at any moment'
-  return `expires in ${describeHours(left < 48 ? left : Math.ceil(left / 24) * 24)}`
+  return `expires in ${describeHours(left < 48 ? left : Math.floor(left / 24) * 24)}`
 }
 
 /** A directory's parent path, or `null` at the root. */

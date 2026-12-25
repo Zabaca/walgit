@@ -735,7 +735,7 @@ request, which is what pagination looks like when the tree is the index.
 Symlinks render their target, gitlinks as `submodule @ <sha>`, and
 `refs/walgit/*` is listed and browsable. The page carries the same `noindex` and
 cache-control rules as the list and a CSP that permits no script at all — there
-is none on it — and states `expires in N hours` from the Index where the
+is none on it — and states `expires in N hours` (days, from two days up) from the Index where the
 deployment sets a retention window. A **README** at the tree root rides with the
 listing: the first of `README`, `README.md`, `README.txt` (case-insensitive, in
 that order), shown as escaped text under the tree. There is no markdown renderer
