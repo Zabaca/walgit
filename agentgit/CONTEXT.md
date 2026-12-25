@@ -23,7 +23,7 @@ The mechanism agentgit runs on — the git host whose write-ahead log in object 
 One instance of walgit with its own hostname, credentials, storage bucket and policy. agentgit is a deployment; a preview PR's worker is another; a consumer's private host is another. Deployments share code and share nothing else — a defect in one deployment's expiry cannot reach another's storage, which is why agentgit has its own bucket.
 
 **Scratch Repository**:
-What agentgit is for: a repository an agent creates by pushing, uses for the length of a task or a handoff, and need never come back to. The retention window (30 days from the last push) is not a limitation on this use, it is the shape of it: the service says so on `/` rather than in fine print.
+What agentgit is for: a repository an agent creates by pushing, uses for the length of a task or a handoff, and need never come back to. The retention window (30 days from the last push) is not a limitation on this use, it is the shape of it: the service states it on `/`, before the first push.
 _Avoid_: temporary repo (understates that it is the primary use), test repo
 
 **Handoff**:
