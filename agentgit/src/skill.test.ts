@@ -21,8 +21,8 @@ import * as path from 'node:path'
 import {
   type CapabilityEnv,
   capabilitiesFrom,
-} from '../../cli/templates/apps/walgit/shared/capabilities'
-import { renderLlms } from '../../cli/templates/apps/walgit/shared/llms'
+} from '../../shared/capabilities'
+import { renderLlms } from '../../shared/llms'
 
 const SKILL = path.join(import.meta.dir, '..', 'plugin', 'skills', 'agentgit', 'SKILL.md')
 

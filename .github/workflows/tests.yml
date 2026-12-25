@@ -1,0 +1,205 @@
+# Everything this repository checks, and the version tag that follows it.
+#
+# A project pulls walgit from a `vX.Y.Z` tag, so the tag is made only when every
+# job below has passed on main. To cut a version, raise `version` in
+# `package.json`.
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # 04:00 UTC: the nightly run is what exercises a real bucket.
+    - cron: '0 4 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  # The repository is public: no tracked file names a private project, its
+  # people or its hosts. The test imports only Bun and Node, so nothing is
+  # installed.
+  private-names:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - run: bun test test/private-names.test.ts
+
+  # CAS linearization, the push path, reconcile, materialize, the compaction
+  # lease and the GC grace periods: the places where being wrong loses data.
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - run: bun install
+
+      # walgit is two programs, `src/` with `shared/` against bun's types and
+      # `worker/` with `shared/` against the Workers runtime's (docs/adr/0010).
+      - name: Typecheck
+        run: bun run typecheck
+
+      # `./src` and not `src`: a bare word is a filter on the path, which would
+      # run `agentgit/src` here too. The client has a job of its own.
+      - name: Unit suite
+        run: bun test ./src
+
+  # The seven scenarios of docs/adr/0007 against a real node, real `git`
+  # clients and a FileStore on the runner's disk. On every change and not only
+  # nightly, because a regression in any of them is data loss.
+  suite:
+    needs: unit
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - run: bun install
+
+      # No `--quick` and no `--only`: the suite exits 2 on a partial run so a
+      # narrowed sweep cannot pass for a full one.
+      - name: Seven scenarios
+        run: bun run e2e/suite.ts
+        env:
+          WALGIT_E2E_JSON: ${{ runner.temp }}/walgit-e2e.json
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: walgit-e2e-results
+          path: ${{ runner.temp }}/walgit-e2e.json
+          if-no-files-found: warn
+
+  # The same seven against a real S3-compatible bucket, the only thing that
+  # exercises the round trip and the provider's own conditional writes. Nightly
+  # because it costs money. Skipped, loudly, when the secrets are absent.
+  bucket:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - run: bun install
+
+      - name: Seven scenarios, against a real bucket
+        env:
+          WALGIT_S3_ENDPOINT: ${{ secrets.WALGIT_E2E_S3_ENDPOINT }}
+          WALGIT_S3_BUCKET: ${{ secrets.WALGIT_E2E_S3_BUCKET }}
+          WALGIT_S3_ACCESS_KEY_ID: ${{ secrets.WALGIT_E2E_S3_ACCESS_KEY_ID }}
+          WALGIT_S3_SECRET_ACCESS_KEY: ${{ secrets.WALGIT_E2E_S3_SECRET_ACCESS_KEY }}
+          # A bucket adds a round trip per WAL entry, so the local ceilings do
+          # not apply. Until this job has a baseline of its own, scenario 7
+          # reports its numbers here and gates on the `suite` job.
+          WALGIT_E2E_JSON: ${{ runner.temp }}/walgit-e2e-bucket.json
+        run: |
+          if [ -z "$WALGIT_S3_ENDPOINT" ]; then
+            echo "::warning::walgit bucket e2e SKIPPED: the WALGIT_E2E_S3_* secrets are not set." \
+              "The seven scenarios ran against a local FileStore only."
+            echo "walgit bucket e2e **skipped**: no bucket secrets configured." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          bun run e2e/suite.ts
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: walgit-e2e-bucket-results
+          path: ${{ runner.temp }}/walgit-e2e-bucket.json
+          if-no-files-found: ignore
+
+  # The published watch client. What is at risk is reach: `npx @zabaca/agentgit
+  # watch` must run on the oldest node the manifest claims, as one file with
+  # nothing to install.
+  client:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      # At the top: one of the client's tests renders walgit's own manual, and
+      # the client's build and typecheck find their tools here too.
+      - run: bun install
+
+      # `src/node.test.ts` builds the bundle and runs it under the node above.
+      - run: bun test src
+        working-directory: agentgit
+
+      - run: bun run typecheck
+        working-directory: agentgit
+
+      # A library it needs later goes in `devDependencies`: `bun build` puts it
+      # inside the one file. A runtime dependency would be an install step.
+      - name: The published package is one file and no dependencies
+        working-directory: agentgit
+        run: |
+          bun run build
+          test -x dist/agentgit.js
+          test "$(ls dist | wc -l)" = 1
+          node -e '
+            const pkg = require("./package.json")
+            if (pkg.dependencies && Object.keys(pkg.dependencies).length > 0) {
+              console.error("agentgit must ship with no dependencies")
+              process.exit(1)
+            }
+          '
+
+  # A tag for each version, once. It is never moved.
+  tag:
+    needs: [private-names, unit, suite, client]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag with walgit's version
+        run: |
+          VERSION=$(jq -r .version package.json)
+          # What the package said before walgit cut versions of its own.
+          if [ "${VERSION}" = "0.0.1" ]; then
+            echo "no version has been cut yet"
+            exit 0
+          fi
+          TAG="v${VERSION}"
+          if git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1; then
+            echo "${TAG} is already published; the version did not change"
+          else
+            git tag "${TAG}"
+            git push origin "refs/tags/${TAG}"
+          fi

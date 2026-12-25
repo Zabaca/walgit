@@ -251,8 +251,8 @@ export function sleep(ms: number): Promise<void> {
  * How to run `@zabaca/agentgit`, as an argv prefix, or `null` if it is not here.
  *
  * Three places, in the order that gets the REAL client soonest: what
- * `$AGENTGIT_CLIENT` names (`npx agentgit`, a built bundle), the sibling
- * package's source in the zbc monorepo, and whatever is on PATH. A checkout
+ * `$AGENTGIT_CLIENT` names (`npx agentgit`, a built bundle), the client's
+ * source in `agentgit/`, and whatever is on PATH. A checkout
  * with none of the three has no client, and every caller here SKIPS on that
  * rather than substituting a stand-in of its own — a credential exchange proved
  * against a re-implementation of the client proves nothing about the client.
@@ -260,7 +260,7 @@ export function sleep(ms: number): Promise<void> {
 export function agentgitClient(): string[] | null {
   const named = process.env.AGENTGIT_CLIENT
   if (named) return named.split(' ').filter((word) => word !== '')
-  const source = path.resolve(APP_ROOT, '../../../../agentgit/src/cli.ts')
+  const source = path.resolve(APP_ROOT, 'agentgit/src/cli.ts')
   if (fs.existsSync(source)) return ['bun', source]
   const installed = Bun.which('agentgit')
   return installed ? [installed] : null

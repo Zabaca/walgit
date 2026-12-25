@@ -1,0 +1,119 @@
+# Publishes @zabaca/agentgit, the client in `agentgit/`, when its version is not
+# on npm yet. Manual only: releasing is a deliberate act.
+#
+# Trusted publishing, so there is no npm token. The package names this
+# repository and this workflow file as its trusted publisher on npmjs.com, and
+# the publish job proves it is that workflow with a GitHub OIDC token minted for
+# the run. That shapes the file:
+#
+#   - Two jobs. Only `publish` holds `id-token: write`, so `pack` tests and
+#     packs with read access alone and `publish` uploads the tarball. What is
+#     published is byte for byte what was tested.
+#   - bun packs, npm publishes. Only the npm CLI speaks trusted publishing.
+#   - Provenance is automatic, because the repository is public. npm then
+#     insists `repository.url` names this repository and refuses otherwise.
+name: publish-npm
+
+on:
+  workflow_dispatch:
+
+concurrency: publish-npm
+
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - run: bun install
+
+      - name: Test what ships
+        run: bun test src
+        working-directory: agentgit
+
+      - name: Is this version already on npm?
+        id: state
+        working-directory: agentgit
+        run: |
+          VERSION=$(jq -r .version package.json)
+          if npm view "@zabaca/agentgit@${VERSION}" version >/dev/null 2>&1; then
+            echo "published=yes" >> "$GITHUB_OUTPUT"
+            echo "@zabaca/agentgit@${VERSION} is already on npm, nothing to do"
+          else
+            echo "published=no" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Built here rather than committed, so what is on npm is this commit.
+      - name: Build and pack
+        if: steps.state.outputs.published == 'no'
+        working-directory: agentgit
+        run: |
+          bun run build
+          rm -rf "${RUNNER_TEMP}/pack" && mkdir -p "${RUNNER_TEMP}/pack"
+          bun pm pack --destination "${RUNNER_TEMP}/pack"
+          count=$(find "${RUNNER_TEMP}/pack" -name '*.tgz' | wc -l)
+          if [ "${count}" -ne 1 ]; then
+            echo "::error::expected one tarball, found ${count}"
+            exit 1
+          fi
+
+      - name: Hand the tarball to the publish job
+        if: steps.state.outputs.published == 'no'
+        uses: actions/upload-artifact@v4
+        with:
+          name: tarball-agentgit
+          path: ${{ runner.temp }}/pack/*.tgz
+          if-no-files-found: error
+          retention-days: 1
+
+    outputs:
+      published: ${{ steps.state.outputs.published }}
+
+  publish:
+    needs: pack
+    if: needs.pack.outputs.published == 'no'
+    # GitHub-hosted, always: npm refuses trusted publishing from anything else.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Fetch the tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: tarball-agentgit
+          path: ${{ runner.temp }}/pack
+
+      # Trusted publishing needs npm >= 11.5.1 and node >= 22.14. No
+      # `registry-url`: it would write an .npmrc expecting a token.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install an npm that speaks OIDC
+        run: |
+          npm install -g npm@^11.5.1
+          npm --version
+
+      # A dry run prints what npm would change about the manifest. Any
+      # correction means the published package would not be the one bun packed.
+      - name: Refuse if npm would rewrite the manifest
+        run: |
+          npm publish --dry-run --access public "${RUNNER_TEMP}"/pack/*.tgz 2>&1 | tee "${RUNNER_TEMP}/dry-run.log"
+          if grep -qiE 'auto-corrected|was invalid and removed' "${RUNNER_TEMP}/dry-run.log"; then
+            echo "::error::npm would rewrite package.json on publish. Not publishing."
+            exit 1
+          fi
+
+      # Verbose, because a failed OIDC exchange is otherwise silent: npm reports
+      # only `ENEEDAUTH`. The registry answers `202 Accepted` and holds the
+      # version as "Validating" for a while, so do not dispatch again while it
+      # is: `npm view` does not see it yet.
+      - name: Publish
+        run: npm publish --access public --loglevel verbose "${RUNNER_TEMP}"/pack/*.tgz

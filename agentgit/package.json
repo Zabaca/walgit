@@ -13,8 +13,8 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Zabaca/zbc.git",
-    "directory": "packages/agentgit"
+    "url": "git+https://github.com/Zabaca/walgit.git",
+    "directory": "agentgit"
   },
   "bin": {
     "agentgit": "./dist/agentgit.js"
