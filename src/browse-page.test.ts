@@ -444,7 +444,15 @@ describe('expiresIn', () => {
     const pushed = '2026-09-19T12:00:00.000Z'
     const later = at('2026-09-20T13:00:00.000Z')
     expect(expiresIn(pushed, caps, later)).toBe('expires at any moment')
-    expect(expiresIn(pushed, caps, later, true)).toBe('expires in 143 hours')
+    expect(expiresIn(pushed, caps, later, true)).toBe('expires in 6 days')
+  })
+
+  test('two days or more is said in days, less in hours', () => {
+    const caps = capabilitiesFrom({ WALGIT_RETENTION_HOURS: '720' })
+    const pushed = '2026-09-01T12:00:00.000Z'
+    expect(expiresIn(pushed, caps, at('2026-09-01T12:30:00.000Z'))).toBe('expires in 30 days')
+    expect(expiresIn(pushed, caps, at('2026-09-29T12:00:00.000Z'))).toBe('expires in 2 days')
+    expect(expiresIn(pushed, caps, at('2026-09-29T13:00:00.000Z'))).toBe('expires in 47 hours')
   })
 
   test('says nothing where there is no window, and nothing to measure from', () => {

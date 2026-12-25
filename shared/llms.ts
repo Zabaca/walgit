@@ -122,7 +122,7 @@ export function renderLlms(
         caps.claimedRetentionHours !== null
           ? ` A claimed name (see Ownership below) is kept ${hours(caps.claimedRetentionHours)} instead.`
           : ''
-      } This is scratch space. Copy anything that must outlive that window.`,
+      } Push again inside that window to keep it, and copy elsewhere anything that must outlive it.`,
     )
   }
   if (caps.maxPushBytes !== null) {

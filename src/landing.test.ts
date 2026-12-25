@@ -165,7 +165,7 @@ describe('renderLanding', () => {
       caps({ WALGIT_RETENTION_HOURS: '24', WALGIT_MAX_PUSH_BYTES: String(99 * 1024 * 1024) }),
     )
     expect(page).toContain(
-      'Not permanent: 24 hours from the last push, an unclaimed repository is collected.',
+      'Not permanent: 24 hours from the last push, a repository is collected. Every push starts the count again.',
     )
     expect(page).not.toContain('A repository lives 24 hours')
     expect(page).not.toContain('scratch space')
@@ -1480,7 +1480,7 @@ describe('the claimed window', () => {
   test('absent, the page reads as it did', () => {
     const html = renderLanding(HOST, caps(CLAIMABLE), operatorFrom(RUN))
     expect(html).toContain(
-      'Not permanent: 24 hours from the last push, an unclaimed repository is collected.',
+      'Not permanent: 24 hours from the last push, a repository is collected. Every push starts the count again.',
     )
     expect(html).not.toContain('once claimed')
   })

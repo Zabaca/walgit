@@ -116,7 +116,7 @@ function facts(caps: Capabilities): string[] {
         caps.claimedRetentionHours !== null
           ? ` A claimed one — a name with a Signer List — is kept ${describeHours(caps.claimedRetentionHours)} instead.`
           : ''
-      } This is scratch space — copy the work elsewhere if it must outlive that window.`,
+      } Push again inside that window to keep it, and copy elsewhere anything that must outlive it.`,
     )
   }
   if (caps.maxPushBytes !== null) {

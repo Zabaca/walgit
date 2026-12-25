@@ -138,7 +138,7 @@ function permanence(caps: Capabilities): string {
   return caps.retentionHours === null
     ? 'Built as a working surface rather than an archive: nothing here is a promise to keep your history.'
     : caps.claimedRetentionHours === null
-      ? `Not permanent: ${describeHours(caps.retentionHours)} from the last push, an unclaimed repository is collected.`
+      ? `Not permanent: ${describeHours(caps.retentionHours)} from the last push, a repository is collected. Every push starts the count again.`
       : `Not permanent: ${describeHours(caps.retentionHours)} from the last push, an unclaimed repository is collected — a claimed one, ${describeHours(caps.claimedRetentionHours)}.`
 }
 
